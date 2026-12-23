@@ -6,13 +6,69 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { formatOrderStatus } from "@/lib/order-status";
 
+type OrderItemSummary = {
+  id: string;
+  productName: string;
+  variantName: string;
+  unitPrice: number | string;
+  quantity: number;
+  totalPrice: number | string;
+  productvariant?: {
+    product?: {
+      brand?: string | null;
+    } | null;
+  } | null;
+};
+
+type OrderStatusEntry = {
+  id: string;
+  status: string;
+  createdAt: string;
+};
+
 type OrderSummary = {
   id: string;
   orderNumber: string;
   status: string;
   total: number | string;
   createdAt: string;
+  updatedAt?: string;
+  orderitem?: OrderItemSummary[];
+  orderstatushistory?: OrderStatusEntry[];
 };
+
+const TRACKING_STEPS = [
+  { key: "ORDER_PLACED", label: "Order Placed", statuses: ["PENDING", "CONFIRMED", "PROCESSING"] },
+  { key: "SHIPPED", label: "Shipped", statuses: ["SHIPPED"] },
+  { key: "OUT_FOR_DELIVERY", label: "Out for Delivery", statuses: ["OUT_FOR_DELIVERY"] },
+  { key: "DELIVERED", label: "Delivered", statuses: ["DELIVERED"] },
+] as const;
+
+function formatBrandLabel(brand: string | null | undefined): string {
+  if (brand === "MEESHO") return "Meesho";
+  if (brand === "VALMO") return "Valmo";
+  if (brand === "PLAIN_POLY") return "Plain Poly";
+  return "—";
+}
+
+function getStepIndexForStatus(status: string): number {
+  if (status === "DELIVERED") return 3;
+  if (status === "OUT_FOR_DELIVERY") return 2;
+  if (status === "SHIPPED") return 1;
+  return 0;
+}
+
+function getStepDate(
+  history: OrderStatusEntry[] | undefined,
+  statuses: readonly string[],
+  fallbackDate?: string
+): string | null {
+  const match = history?.find((entry) => statuses.includes(entry.status));
+  if (match) {
+    return new Date(match.createdAt).toLocaleDateString();
+  }
+  return fallbackDate ? new Date(fallbackDate).toLocaleDateString() : null;
+}
 
 function UserIcon() {
   return (
@@ -386,36 +442,148 @@ export default function AccountPage() {
             </div>
           )}
 
-          {/* ORDER LIST (latest 5) */}
+          {/* ORDER LIST */}
           {orders !== null && orders.length > 0 && (
             <div className="divide-y divide-gray-100">
-              {orders.slice(0, 5).map((order) => (
-                <Link
-                  key={order.id}
-                  href={`/orders/${order.id}`}
-                  className="flex items-center justify-between gap-4 px-6 py-4 hover:bg-gray-50 transition-colors"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-gray-900">
-                      {order.orderNumber}
-                    </p>
+              {orders.map((order) => {
+                const isCancelled =
+                  order.status === "CANCELLED" || order.status === "REFUNDED";
+                const currentStepIndex = getStepIndexForStatus(order.status);
+                const cancelledDate = getStepDate(
+                  order.orderstatushistory,
+                  ["CANCELLED", "REFUNDED"],
+                  order.updatedAt || order.createdAt
+                );
 
-                    <p className="text-xs text-gray-500 mt-0.5">
-                      {new Date(order.createdAt).toLocaleDateString()}
-                    </p>
+                return (
+                  <div key={order.id} className="px-6 py-5 space-y-4">
+                    {/* ORDER HEADER */}
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <Link
+                          href={`/orders/${order.id}`}
+                          className="text-sm font-semibold text-gray-900 hover:text-[#315cff] hover:underline"
+                        >
+                          {order.orderNumber}
+                        </Link>
+
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          {new Date(order.createdAt).toLocaleDateString()}
+                        </p>
+                      </div>
+
+                      <div className="text-right">
+                        <p className="text-sm font-semibold text-gray-900">
+                          ₹{Number(order.total).toFixed(2)}
+                        </p>
+
+                        <span
+                          className={`inline-block mt-1 text-xs font-medium px-3 py-1 rounded-full ${
+                            isCancelled
+                              ? "bg-red-50 text-red-700"
+                              : "bg-gray-100 text-gray-700"
+                          }`}
+                        >
+                          {formatOrderStatus(order.status)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* ORDER PRODUCTS */}
+                    {order.orderitem && order.orderitem.length > 0 && (
+                      <div className="overflow-x-auto rounded-xl border border-gray-100 bg-gray-50/60">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-gray-100 text-gray-500 uppercase">
+                              <th className="py-2.5 px-3 font-medium">Product</th>
+                              <th className="py-2.5 px-3 font-medium">Brand</th>
+                              <th className="py-2.5 px-3 font-medium text-right">Qty</th>
+                              <th className="py-2.5 px-3 font-medium text-right">Rate</th>
+                              <th className="py-2.5 px-3 font-medium text-right">Total</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-100 bg-white">
+                            {order.orderitem.map((item) => (
+                              <tr key={item.id}>
+                                <td className="py-2.5 px-3 text-gray-900 font-medium">
+                                  {item.productName}
+                                  {item.variantName ? ` (${item.variantName})` : ""}
+                                </td>
+                                <td className="py-2.5 px-3 text-gray-600">
+                                  {formatBrandLabel(
+                                    item.productvariant?.product?.brand
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right text-gray-700">
+                                  {item.quantity}
+                                </td>
+                                <td className="py-2.5 px-3 text-right text-gray-700">
+                                  ₹{Number(item.unitPrice).toFixed(2)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-semibold text-gray-900">
+                                  ₹{Number(item.totalPrice).toFixed(2)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {/* ORDER TRACKING */}
+                    {isCancelled ? (
+                      <div className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 flex items-center justify-between text-xs">
+                        <span className="font-semibold text-red-700">
+                          {formatOrderStatus(order.status)}
+                        </span>
+                        {cancelledDate && (
+                          <span className="text-red-600">{cancelledDate}</span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-gray-100 bg-gray-50/70 p-4">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          {TRACKING_STEPS.map((step, index) => {
+                            const reached = index <= currentStepIndex;
+                            const stepDate = reached
+                              ? getStepDate(
+                                  order.orderstatushistory,
+                                  step.statuses,
+                                  index === 0 ? order.createdAt : undefined
+                                )
+                              : null;
+
+                            return (
+                              <div
+                                key={step.key}
+                                className="flex flex-col gap-1"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                                      reached ? "bg-indigo-600" : "bg-gray-300"
+                                    }`}
+                                  />
+                                  <span
+                                    className={`text-xs font-semibold ${
+                                      reached ? "text-gray-900" : "text-gray-400"
+                                    }`}
+                                  >
+                                    {step.label}
+                                  </span>
+                                </div>
+                                <span className="pl-4 text-[11px] text-gray-500">
+                                  {stepDate ?? "Pending"}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
-
-                  <div className="text-right">
-                    <p className="text-sm font-semibold text-gray-900">
-                      ₹{Number(order.total).toFixed(2)}
-                    </p>
-
-                    <span className="inline-block mt-1 text-xs font-medium px-3 py-1 rounded-full bg-gray-100 text-gray-700">
-                      {formatOrderStatus(order.status)}
-                    </span>
-                  </div>
-                </Link>
-              ))}
+                );
+              })}
             </div>
           )}
 

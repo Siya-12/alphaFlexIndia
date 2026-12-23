@@ -17,7 +17,22 @@ export async function GET() {
       where: { userId: session.user.id },
       orderBy: { createdAt: "desc" },
       include: {
-        orderitem: true,
+        orderitem: {
+          include: {
+            productvariant: {
+              select: {
+                product: {
+                  select: {
+                    brand: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        orderstatushistory: {
+          orderBy: { createdAt: "asc" },
+        },
         payment: true,
         shipment: true,
       },
