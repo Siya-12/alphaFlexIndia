@@ -4,6 +4,7 @@ import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { formatOrderStatus } from "@/lib/order-status";
 
 type OrderSummary = {
   id: string;
@@ -410,7 +411,7 @@ export default function AccountPage() {
                     </p>
 
                     <span className="inline-block mt-1 text-xs font-medium px-3 py-1 rounded-full bg-gray-100 text-gray-700">
-                      {order.status}
+                      {formatOrderStatus(order.status)}
                     </span>
                   </div>
                 </Link>

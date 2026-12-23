@@ -48,6 +48,12 @@ export default async function AdminLayout({
           >
             User Access
           </Link>
+          <Link
+            href="/admin/orders"
+            className="text-[#0E1B4D] hover:text-[#3D3FA1] transition-colors"
+          >
+            Orders
+          </Link>
         </div>
       </div>
       {children}
