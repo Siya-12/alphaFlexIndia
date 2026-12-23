@@ -1,8 +1,9 @@
  "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { STORE_OUT_OF_STOCK, OUT_OF_STOCK_MESSAGE } from "@/lib/store-config";
 
 /* =====================================================
    TYPES
@@ -31,12 +32,14 @@ type ProductVariant = {
   size?: string | null;
   unit?: string | null;
   comparePrice?: number | string | null;
+  isOutOfStock?: boolean;
 };
 
 type Product = {
   id: string;
   name: string;
   slug: string;
+  status?: string;
   productimage?: { url: string }[];
   productvariant?: ProductVariant[];
 };
@@ -163,11 +166,48 @@ export default function ValmoProductPage() {
   const [packId, setPackId] = useState("small-500");
   const [quantity, setQuantity] = useState(1); // number of packs
   const [adding, setAdding] = useState(false);
+  const [dbProducts, setDbProducts] = useState<Product[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/products?brand=PLAIN_POLY", {
+      method: "GET",
+      cache: "no-store",
+    })
+      .then((res) => res.json())
+      .then((result) => {
+        if (!cancelled && result?.success && Array.isArray(result.data)) {
+          setDbProducts(result.data);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const selectedPack = useMemo(
     () => PACKS.find((pack) => pack.id === packId) ?? PACKS[0],
     [packId]
   );
+
+  const matchedDbEntry = useMemo(() => {
+    const candidates = dbProducts.flatMap((product) =>
+      (product.productvariant ?? []).map((variant) => ({ product, variant }))
+    );
+    const variant = findVariant(
+      candidates.map((c) => c.variant),
+      selectedPack
+    );
+    if (!variant) return null;
+    return candidates.find((c) => c.variant.id === variant.id) ?? null;
+  }, [dbProducts, selectedPack]);
+
+  const isCurrentOutOfStock =
+    STORE_OUT_OF_STOCK ||
+    matchedDbEntry?.product.status === "OUT_OF_STOCK" ||
+    Boolean(matchedDbEntry?.variant.isOutOfStock);
 
   const groupPacks = useMemo(
     () => PACKS.filter((pack) => pack.group === group),
@@ -201,6 +241,10 @@ export default function ValmoProductPage() {
   ----------------------------- */
 
   const handleAddToCart = async () => {
+    if (isCurrentOutOfStock) {
+      return;
+    }
+
     try {
       if (status === "loading" || adding) {
         return;
@@ -208,22 +252,23 @@ export default function ValmoProductPage() {
 
       setAdding(true);
 
-      const response = await fetch("/api/products/valmo-branded-courier-bags", {
+      const response = await fetch("/api/products?brand=PLAIN_POLY", {
         method: "GET",
         cache: "no-store",
       });
 
       const result = await response.json();
 
-      if (!response.ok || !result.success || !result.data) {
-        throw new Error(result.message || "Failed to find Valmo products");
+      if (!response.ok || !result.success || !Array.isArray(result.data)) {
+        throw new Error(result.message || "Failed to find Plain Poly products");
       }
 
-      const valmoProducts: Product[] = [result.data];
+      const plainPolyProducts: Product[] = result.data;
+      setDbProducts(plainPolyProducts);
 
       // Works whether the packs are variants of one product
       // or separate products with one variant each.
-      const candidates = valmoProducts.flatMap((product) =>
+      const candidates = plainPolyProducts.flatMap((product) =>
         (product.productvariant ?? []).map((variant) => ({ product, variant }))
       );
 
@@ -239,6 +284,10 @@ export default function ValmoProductPage() {
       const product = candidates.find(
         (entry) => entry.variant.id === variant.id
       )!.product;
+
+      if (product.status === "OUT_OF_STOCK" || variant.isOutOfStock) {
+        throw new Error("This product is currently out of stock.");
+      }
 
       if (status === "authenticated") {
         // Logged in: save straight to the database cart
@@ -624,11 +673,24 @@ export default function ValmoProductPage() {
             <button
               type="button"
               onClick={handleAddToCart}
-              disabled={adding}
-              className="mt-6 w-full h-12 rounded-lg bg-[#12355B] hover:bg-blue-700 text-white text-lg font-medium transition disabled:opacity-60"
+              disabled={isCurrentOutOfStock || adding}
+              className="mt-6 w-full h-12 rounded-lg bg-[#12355B] hover:bg-blue-700 text-white text-lg font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {adding ? "Adding..." : "Add to Cart"}
+              {isCurrentOutOfStock
+                ? OUT_OF_STOCK_MESSAGE
+                : adding
+                  ? "Adding..."
+                  : "Add to Cart"}
             </button>
+
+            {isCurrentOutOfStock && (
+              <p
+                role="status"
+                className="mt-3 text-center text-base font-semibold text-red-600"
+              >
+                {OUT_OF_STOCK_MESSAGE}
+              </p>
+            )}
 
             {/* ================= CONTACT ================= */}
 

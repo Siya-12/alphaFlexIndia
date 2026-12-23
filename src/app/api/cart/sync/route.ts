@@ -88,12 +88,18 @@ export async function POST(request: Request) {
         continue;
       }
 
-      // Make sure variant exists and is active
+      // Make sure variant exists, is active, and is in stock
       const variant =
         await prisma.productvariant.findFirst({
           where: {
             id: guestItem.variantId,
             isActive: true,
+            isOutOfStock: false,
+            deletedAt: null,
+            product: {
+              status: "ACTIVE",
+              deletedAt: null,
+            },
           },
           select: {
             id: true,

@@ -27,7 +27,10 @@ export async function GET(
     const product = await prisma.product.findFirst({
       where: {
         slug,
-        status: "ACTIVE",
+        deletedAt: null,
+        status: {
+          in: ["ACTIVE", "OUT_OF_STOCK"],
+        },
       },
 
       select: {
@@ -35,6 +38,7 @@ export async function GET(
         name: true,
         slug: true,
         description: true,
+        brand: true,
         status: true,
 
         category: {
@@ -61,6 +65,7 @@ export async function GET(
        productvariant: {
   where: {
     isActive: true,
+    deletedAt: null,
   },
 
   orderBy: {
@@ -75,6 +80,7 @@ export async function GET(
     sku: true,
     price: true,
     comparePrice: true,
+    isOutOfStock: true,
 
     inventory: {
       select: {

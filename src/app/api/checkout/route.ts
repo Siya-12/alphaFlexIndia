@@ -281,7 +281,7 @@ export async function POST(request: Request) {
           include: {
             productvariant: {
               include: {
-                product: { select: { id: true, name: true } },
+                product: { select: { id: true, name: true, status: true, deletedAt: true } },
                 inventory: true,
               },
             },
@@ -301,7 +301,19 @@ export async function POST(request: Request) {
     for (const item of cart.cartitem) {
       const variant = item.productvariant;
 
-      if (!variant.isActive) {
+      if (
+        variant.deletedAt ||
+        variant.product.deletedAt ||
+        variant.product.status === "OUT_OF_STOCK" ||
+        variant.isOutOfStock
+      ) {
+        return NextResponse.json(
+          { success: false, message: `${variant.name} is currently out of stock` },
+          { status: 400 }
+        );
+      }
+
+      if (!variant.isActive || variant.product.status !== "ACTIVE") {
         return NextResponse.json(
           { success: false, message: `${variant.name} is no longer available` },
           { status: 400 }

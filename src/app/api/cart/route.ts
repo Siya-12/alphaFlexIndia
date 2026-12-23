@@ -826,10 +826,16 @@ export async function POST(request: Request) {
 
       include: {
         inventory: true,
+        product: {
+          select: {
+            status: true,
+            deletedAt: true,
+          },
+        },
       },
     });
 
-    if (!variant) {
+    if (!variant || variant.deletedAt || variant.product.deletedAt) {
       return NextResponse.json(
         {
           success: false,
@@ -839,8 +845,21 @@ export async function POST(request: Request) {
       );
     }
 
-    // 5. Check if variant is active
-    if (!variant.isActive) {
+    // 5. Check if variant and product are active & in stock
+    if (
+      variant.product.status === "OUT_OF_STOCK" ||
+      variant.isOutOfStock
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "This product is currently out of stock",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!variant.isActive || variant.product.status !== "ACTIVE") {
       return NextResponse.json(
         {
           success: false,
@@ -1148,18 +1167,43 @@ export async function PATCH(request: Request) {
         productvariant: {
           include: {
             inventory: true,
+            product: {
+              select: {
+                status: true,
+                deletedAt: true,
+              },
+            },
           },
         },
       },
     });
 
-    if (!cartItem) {
+    if (
+      !cartItem ||
+      cartItem.productvariant.deletedAt ||
+      cartItem.productvariant.product.deletedAt
+    ) {
       return NextResponse.json(
         {
           success: false,
           message: "Cart item not found",
         },
         { status: 404 }
+      );
+    }
+
+    if (
+      cartItem.productvariant.product.status === "OUT_OF_STOCK" ||
+      cartItem.productvariant.isOutOfStock ||
+      !cartItem.productvariant.isActive ||
+      cartItem.productvariant.product.status !== "ACTIVE"
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "This product is currently out of stock",
+        },
+        { status: 400 }
       );
     }
 

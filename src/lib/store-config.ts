@@ -8,6 +8,6 @@
  * Remove this file and the marked temporary guards once you
  * replace this temporary switch with real inventory controls.
  */
-export const STORE_OUT_OF_STOCK = true;
+export const STORE_OUT_OF_STOCK = false;
 
 export const OUT_OF_STOCK_MESSAGE = "Out of Stock";

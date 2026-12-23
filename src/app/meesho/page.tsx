@@ -623,16 +623,27 @@
 
 "use client";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSession } from "next-auth/react";
 import { STORE_OUT_OF_STOCK, OUT_OF_STOCK_MESSAGE } from "@/lib/store-config";
 type Product = {
+  id: string;
   name: string;
+  slug: string;
+  status?: string;
+  productimage?: { url: string }[];
   productvariant?: ProductVariant[];
 };
 
 type ProductVariant = {
+  id: string;
+  name: string;
+  sku: string;
+  price: number | string;
   size?: string | null;
+  unit?: string | null;
+  comparePrice?: number | string | null;
+  isOutOfStock?: boolean;
 };
 
 type GuestCartItem = {
@@ -688,8 +699,41 @@ const sizeOptions = [
 export default function MeeshoProductPage() {
 const router = useRouter();
   const [quantity, setQuantity] = useState(500);
-  const [selectedSize, setSelectedSize] = useState("6.5 × 8");
+  const [selectedSize, setSelectedSize] = useState("6.5 X 8");
+  const [dbProduct, setDbProduct] = useState<Product | null>(null);
   const { status } = useSession();
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/products/meesho-poly-transparent", {
+      method: "GET",
+      cache: "no-store",
+    })
+      .then((res) => res.json())
+      .then((result) => {
+        if (!cancelled && result?.success && result.data) {
+          setDbProduct(result.data);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const selectedVariantFromDb = useMemo(() => {
+    const normalizedSelected = selectedSize.trim().replace(/×/g, "X").toLowerCase();
+    return dbProduct?.productvariant?.find(
+      (item) =>
+        item.size?.trim().replace(/×/g, "X").toLowerCase() === normalizedSelected
+    );
+  }, [dbProduct, selectedSize]);
+
+  const isCurrentOutOfStock =
+    STORE_OUT_OF_STOCK ||
+    dbProduct?.status === "OUT_OF_STOCK" ||
+    Boolean(selectedVariantFromDb?.isOutOfStock);
 
   const selectedSizeData = useMemo(() => {
     return (
@@ -720,8 +764,7 @@ const router = useRouter();
   };
 
  const handleAddToCart = async () => {
-  // TEMPORARY OUT OF STOCK: block both authenticated and guest add-to-cart flows.
-  if (STORE_OUT_OF_STOCK) return;
+  if (isCurrentOutOfStock) return;
 
   try {
     if (status === "loading") {
@@ -747,6 +790,11 @@ const router = useRouter();
 
     if (!variant) {
       throw new Error(`Variant for size ${selectedSize} was not found.`);
+    }
+
+    if (product.status === "OUT_OF_STOCK" || variant.isOutOfStock) {
+      setDbProduct(product);
+      throw new Error("This product is currently out of stock.");
     }
 
     if (status === "authenticated") {
@@ -855,13 +903,11 @@ const router = useRouter();
   Meesho Poly Transparent without POD (52 microns)
 </h1>
 
-            {/* TEMPORARY OUT OF STOCK STATUS - remove this block when sales resume. */}
-            {STORE_OUT_OF_STOCK && (
+            {isCurrentOutOfStock && (
               <p className="mt-3 text-base font-bold text-red-600" role="status">
                 {OUT_OF_STOCK_MESSAGE}
               </p>
             )}
-            {/* END TEMPORARY OUT OF STOCK STATUS */}
 
             {/* ================= SIZE ================= */}
 
@@ -1092,14 +1138,14 @@ const router = useRouter();
             <button
               type="button"
               onClick={handleAddToCart}
-              disabled={STORE_OUT_OF_STOCK}
+              disabled={isCurrentOutOfStock}
               className={`mt-6 w-full h-12 rounded-lg text-white text-lg font-medium transition ${
-                STORE_OUT_OF_STOCK
+                isCurrentOutOfStock
                   ? "cursor-not-allowed bg-gray-400"
                   : "bg-[#12355B] hover:bg-blue-700"
               }`}
             >
-              {STORE_OUT_OF_STOCK ? OUT_OF_STOCK_MESSAGE : "Add to Cart"}
+              {isCurrentOutOfStock ? OUT_OF_STOCK_MESSAGE : "Add to Cart"}
             </button>
 
             {/* ================= CONTACT ================= */}

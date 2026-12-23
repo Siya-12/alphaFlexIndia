@@ -1,6 +1,6 @@
 // "use client";
 
-// import { Fragment, useMemo, useState } from "react";
+// import { Fragment, useEffect, useMemo, useState } from "react";
 // import { useRouter } from "next/navigation";
 // import { useSession } from "next-auth/react";
 
@@ -825,7 +825,7 @@
 
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
@@ -861,12 +861,14 @@ type ProductVariant = {
   size?: string | null;
   unit?: string | null;
   comparePrice?: number | string | null;
+  isOutOfStock?: boolean;
 };
 
 type Product = {
   id: string;
   name: string;
   slug: string;
+  status?: string;
   productimage?: { url: string }[];
   productvariant?: ProductVariant[];
 };
@@ -997,11 +999,41 @@ export default function ValmoProductPage() {
   const [packId, setPackId] = useState("small-500");
   const [quantity, setQuantity] = useState(1); // number of packs
   const [adding, setAdding] = useState(false);
+  const [dbProduct, setDbProduct] = useState<Product | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/products/valmo-branded-courier-bags", {
+      method: "GET",
+      cache: "no-store",
+    })
+      .then((res) => res.json())
+      .then((result) => {
+        if (!cancelled && result?.success && result.data) {
+          setDbProduct(result.data);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const selectedPack = useMemo(
     () => PACKS.find((pack) => pack.id === packId) ?? PACKS[0],
     [packId]
   );
+
+  const selectedVariantFromDb = useMemo(() => {
+    if (!dbProduct?.productvariant) return undefined;
+    return findVariant(dbProduct.productvariant, selectedPack);
+  }, [dbProduct, selectedPack]);
+
+  const isCurrentOutOfStock =
+    STORE_OUT_OF_STOCK ||
+    dbProduct?.status === "OUT_OF_STOCK" ||
+    Boolean(selectedVariantFromDb?.isOutOfStock);
 
   const groupPacks = useMemo(
     () => PACKS.filter((pack) => pack.group === group),
@@ -1035,12 +1067,9 @@ export default function ValmoProductPage() {
   ----------------------------- */
 
   const handleAddToCart = async () => {
-    // TEMPORARY OUT OF STOCK FEATURE - START
-    // Prevent both guest localStorage carts and authenticated cart requests.
-    if (STORE_OUT_OF_STOCK) {
+    if (isCurrentOutOfStock) {
       return;
     }
-    // TEMPORARY OUT OF STOCK FEATURE - END
 
     try {
       if (status === "loading" || adding) {
@@ -1077,9 +1106,15 @@ export default function ValmoProductPage() {
         );
       }
 
-      const product = candidates.find(
+      const matched = candidates.find(
         (entry) => entry.variant.id === variant.id
-      )!.product;
+      )!;
+      const product = matched.product;
+
+      if (product.status === "OUT_OF_STOCK" || variant.isOutOfStock) {
+        setDbProduct(product);
+        throw new Error("This product is currently out of stock.");
+      }
 
       if (status === "authenticated") {
         // Logged in: save straight to the database cart
@@ -1465,22 +1500,17 @@ export default function ValmoProductPage() {
             <button
               type="button"
               onClick={handleAddToCart}
-              // TEMPORARY OUT OF STOCK FEATURE - START
-              // The button is disabled while the shared store switch is enabled.
-              disabled={STORE_OUT_OF_STOCK || adding}
-              // TEMPORARY OUT OF STOCK FEATURE - END
+              disabled={isCurrentOutOfStock || adding}
               className="mt-6 w-full h-12 rounded-lg bg-[#12355B] hover:bg-blue-700 text-white text-lg font-medium transition disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {STORE_OUT_OF_STOCK
+              {isCurrentOutOfStock
                 ? OUT_OF_STOCK_MESSAGE
                 : adding
                   ? "Adding..."
                   : "Add to Cart"}
             </button>
 
-            {/* TEMPORARY OUT OF STOCK FEATURE - START
-                Remove this message when normal purchasing resumes. */}
-            {STORE_OUT_OF_STOCK && (
+            {isCurrentOutOfStock && (
               <p
                 role="status"
                 className="mt-3 text-center text-base font-semibold text-red-600"
@@ -1488,7 +1518,6 @@ export default function ValmoProductPage() {
                 {OUT_OF_STOCK_MESSAGE}
               </p>
             )}
-            {/* TEMPORARY OUT OF STOCK FEATURE - END */}
 
             {/* ================= CONTACT ================= */}
 
