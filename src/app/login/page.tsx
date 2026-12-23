@@ -6,6 +6,7 @@ import {
   MouseEvent,
   ReactNode,
   Suspense,
+  useEffect,
   useState,
 } from "react";
 import { signIn } from "next-auth/react";
@@ -19,25 +20,31 @@ import {
   type Variants,
 } from "framer-motion";
 import {
+  ArrowLeft,
   ArrowRight,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
   Phone,
+  RefreshCw,
   User,
   type LucideIcon,
 } from "lucide-react";
 
-// Change this if your register route lives somewhere else
-// (e.g. "/api/auth/register")
-const REGISTER_API = "/api/auth/register";
-
-type Mode = "login" | "register";
+type Step = "email" | "password" | "otp" | "set-password";
+type OtpPurpose = "SIGNUP" | "SET_PASSWORD" | null;
 
 const inputClass =
   "w-full rounded-xl border border-[#0E1B4D]/10 bg-white py-4 pl-11 pr-4 text-[15px] text-[#0E1B4D] placeholder:text-[#97A0AC] outline-none transition duration-300 hover:border-[#0E1B4D]/25 focus:border-[#3D3FA1] focus:ring-4 focus:ring-[#3D3FA1]/10";
+
+const GMAIL_REGEX = /^[^\s@]+@(gmail|googlemail)\.com$/i;
+
+function isPasswordStrong(value: string) {
+  return value.length >= 8 && /[A-Za-z]/.test(value) && /[0-9]/.test(value);
+}
 
 /* =====================================================
    ANIMATION VARIANTS
@@ -114,14 +121,23 @@ function LoginForm() {
   const callbackUrl = searchParams.get("callbackUrl") || "/";
   const reduce = useReducedMotion();
 
-  const [mode, setMode] = useState<Mode>("login");
+  const [step, setStep] = useState<Step>("email");
+  const [otpPurpose, setOtpPurpose] = useState<OtpPurpose>(null);
+  const [needsProfile, setNeedsProfile] = useState(false);
 
   // shared
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  // register only
+  // OTP
+  const [otp, setOtp] = useState("");
+  const [verificationToken, setVerificationToken] = useState("");
+  const [resendSeconds, setResendSeconds] = useState(0);
+  const [resending, setResending] = useState(false);
+  const [infoMessage, setInfoMessage] = useState("");
+
+  // first-time profile
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [phone, setPhone] = useState("");
@@ -130,7 +146,18 @@ function LoginForm() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const isRegister = mode === "register";
+  // Countdown timer for OTP resend
+  useEffect(() => {
+    if (resendSeconds <= 0) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      setResendSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [resendSeconds]);
 
   // Cursor-following light on the card border
   const mouseX = useMotionValue(0);
@@ -144,12 +171,16 @@ function LoginForm() {
     mouseY.set(event.clientY - rect.top);
   }
 
-  function switchMode(next: Mode) {
-    if (next === mode) return;
-    setMode(next);
-    setError("");
+  function resetToEmail() {
+    setStep("email");
+    setOtpPurpose(null);
+    setNeedsProfile(false);
+    setOtp("");
     setPassword("");
     setConfirmPassword("");
+    setVerificationToken("");
+    setInfoMessage("");
+    setError("");
   }
 
   // ---------------------------------------------
@@ -191,8 +222,8 @@ function LoginForm() {
       localStorage.removeItem("guestCart");
 
       return true;
-    } catch (error) {
-      console.error("Cart sync error:", error);
+    } catch (err) {
+      console.error("Cart sync error:", err);
       return false;
     }
   }
@@ -217,11 +248,108 @@ function LoginForm() {
   }
 
   // ---------------------------------------------
-  // LOGIN
+  // STEP 1: Check Gmail -> password login OR send OTP
   // ---------------------------------------------
-  async function handleLogin() {
+  async function handleEmailContinue() {
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!GMAIL_REGEX.test(cleanEmail)) {
+      setLoading(false);
+      setError("Please enter a valid Gmail address (@gmail.com).");
+      return;
+    }
+
+    setEmail(cleanEmail);
+
+    const response = await fetch("/api/auth/otp/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: cleanEmail }),
+    });
+
+    const result = await response.json().catch(() => ({}));
+
+    if (response.status === 429 && result.code === "COOLDOWN") {
+      // Allow entering an already-sent OTP while respecting cooldown
+      setResendSeconds(Number(result.retryAfterSeconds) || 60);
+      setInfoMessage(result.message || "Please wait before requesting a new OTP.");
+      setStep("otp");
+      setLoading(false);
+      return;
+    }
+
+    if (!response.ok || !result.success) {
+      setLoading(false);
+      setError(result.message || "Could not proceed. Please try again.");
+      return;
+    }
+
+    if (result.status === "PASSWORD_REQUIRED") {
+      setStep("password");
+      setInfoMessage("");
+      setLoading(false);
+      return;
+    }
+
+    setOtpPurpose(result.purpose || "SIGNUP");
+    setNeedsProfile(Boolean(result.needsProfile));
+    setResendSeconds(Number(result.resendAfterSeconds) || 60);
+    setInfoMessage(
+      result.message || "We sent a 6-digit OTP to your Gmail address."
+    );
+    setOtp("");
+    setStep("otp");
+    setLoading(false);
+  }
+
+  // ---------------------------------------------
+  // Resend OTP
+  // ---------------------------------------------
+  async function handleResendOtp() {
+    if (resendSeconds > 0 || resending) {
+      return;
+    }
+
+    setError("");
+    setResending(true);
+
+    try {
+      const response = await fetch("/api/auth/otp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim().toLowerCase(), resend: true }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (response.status === 429 && result.retryAfterSeconds) {
+        setResendSeconds(Number(result.retryAfterSeconds));
+        setError(result.message || "Please wait before requesting a new OTP.");
+        return;
+      }
+
+      if (!response.ok || !result.success) {
+        setError(result.message || "Failed to resend OTP.");
+        return;
+      }
+
+      setResendSeconds(Number(result.resendAfterSeconds) || 60);
+      setOtp("");
+      setInfoMessage("A new 6-digit OTP has been sent to your Gmail.");
+    } catch (err) {
+      console.error("Resend OTP error:", err);
+      setError("Failed to resend OTP. Please try again.");
+    } finally {
+      setResending(false);
+    }
+  }
+
+  // ---------------------------------------------
+  // STEP 2A: Password login (existing password users)
+  // ---------------------------------------------
+  async function handlePasswordLogin() {
     const result = await signIn("credentials", {
-      email,
+      email: email.trim().toLowerCase(),
       password,
       redirect: false,
       callbackUrl,
@@ -237,44 +365,93 @@ function LoginForm() {
   }
 
   // ---------------------------------------------
-  // REGISTER → then auto login
+  // STEP 2B: Verify OTP
   // ---------------------------------------------
-  async function handleRegister() {
+  async function handleVerifyOtp() {
+    const cleanOtp = otp.trim();
+
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setLoading(false);
+      setError("Please enter the 6-digit OTP sent to your Gmail.");
+      return;
+    }
+
+    const response = await fetch("/api/auth/otp/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: email.trim().toLowerCase(),
+        otp: cleanOtp,
+      }),
+    });
+
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok || !result.success) {
+      setLoading(false);
+      setError(result.message || "Invalid OTP.");
+      return;
+    }
+
+    setVerificationToken(result.verificationToken);
+    setOtpPurpose(result.purpose || otpPurpose);
+    setNeedsProfile(Boolean(result.needsProfile));
+    setPassword("");
+    setConfirmPassword("");
+    setInfoMessage(
+      result.needsProfile
+        ? "Gmail verified. Complete your details and create a password."
+        : "Gmail verified. Create a password for your existing account."
+    );
+    setStep("set-password");
+    setLoading(false);
+  }
+
+  // ---------------------------------------------
+  // STEP 3: Create password -> auto login
+  // ---------------------------------------------
+  async function handleSetPassword() {
+    if (!isPasswordStrong(password)) {
+      setLoading(false);
+      setError(
+        "Password must be at least 8 characters and include both letters and numbers."
+      );
+      return;
+    }
+
     if (password !== confirmPassword) {
       setLoading(false);
       setError("Passwords do not match.");
       return;
     }
 
-    const response = await fetch(REGISTER_API, {
+    const response = await fetch("/api/auth/set-password", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        firstName,
-        lastName,
-        email,
-        phone,
+        email: email.trim().toLowerCase(),
+        verificationToken,
         password,
+        ...(needsProfile
+          ? {
+              firstName,
+              lastName,
+              phone,
+            }
+          : {}),
       }),
     });
 
-    let result: { success?: boolean; message?: string } = {};
-
-    try {
-      result = await response.json();
-    } catch {
-      // ignore, handled below
-    }
+    const result = await response.json().catch(() => ({}));
 
     if (!response.ok || !result.success) {
       setLoading(false);
-      setError(result.message || "Could not create your account.");
+      setError(result.message || "Could not save your password.");
       return;
     }
 
-    // Account created → sign the user in automatically
     const loginResult = await signIn("credentials", {
-      email,
+      email: email.trim().toLowerCase(),
       password,
       redirect: false,
       callbackUrl,
@@ -282,8 +459,8 @@ function LoginForm() {
 
     if (!loginResult || loginResult.error) {
       setLoading(false);
-      switchMode("login");
-      setError("Account created. Please log in to continue.");
+      setStep("password");
+      setError("Password saved. Please log in to continue.");
       return;
     }
 
@@ -297,10 +474,14 @@ function LoginForm() {
     setLoading(true);
 
     try {
-      if (isRegister) {
-        await handleRegister();
+      if (step === "email") {
+        await handleEmailContinue();
+      } else if (step === "password") {
+        await handlePasswordLogin();
+      } else if (step === "otp") {
+        await handleVerifyOtp();
       } else {
-        await handleLogin();
+        await handleSetPassword();
       }
     } catch (err) {
       console.error("Auth error:", err);
@@ -324,12 +505,76 @@ function LoginForm() {
     </button>
   );
 
-  const expand = {
-    initial: { height: 0, opacity: 0 },
-    animate: { height: "auto", opacity: 1 },
-    exit: { height: 0, opacity: 0 },
-    transition: { duration: 0.35, ease: [0.22, 1, 0.36, 1] as const },
+  const headingContent = () => {
+    if (step === "password") {
+      return {
+        title: (
+          <>
+            Welcome{" "}
+            <span className="font-serif italic text-[#3D3FA1]">back</span>
+          </>
+        ),
+        subtitle: "Enter your password to continue to Alpha Flex India.",
+      };
+    }
+
+    if (step === "otp") {
+      return {
+        title: (
+          <>
+            Verify your{" "}
+            <span className="font-serif italic text-[#3D3FA1]">Gmail</span>
+          </>
+        ),
+        subtitle:
+          otpPurpose === "SET_PASSWORD"
+            ? "Enter the 6-digit OTP to set a password for your existing account."
+            : "Enter the 6-digit code we sent to your Gmail address.",
+      };
+    }
+
+    if (step === "set-password") {
+      return {
+        title: (
+          <>
+            Create your{" "}
+            <span className="font-serif italic text-[#3D3FA1]">password</span>
+          </>
+        ),
+        subtitle: needsProfile
+          ? "Finish setting up your Alpha Flex India account."
+          : "Secure your existing Alpha Flex India account with a password.",
+      };
+    }
+
+    return {
+      title: (
+        <>
+          Welcome{" "}
+          <span className="font-serif italic text-[#3D3FA1]">back</span>
+        </>
+      ),
+      subtitle: "Enter your Gmail address to log in or get started.",
+    };
   };
+
+  const buttonLabel = () => {
+    if (loading) {
+      if (step === "email") return "Checking...";
+      if (step === "otp") return "Verifying...";
+      if (step === "set-password") return "Saving...";
+      return "Logging in...";
+    }
+
+    if (step === "otp") return "Verify OTP";
+    if (step === "set-password") {
+      return needsProfile ? "Create account" : "Save password & continue";
+    }
+    if (step === "password") return "Log in";
+    return "Continue";
+  };
+
+  const heading = headingContent();
 
   return (
     <main className="relative flex min-h-[calc(100vh-88px)] items-center justify-center overflow-hidden bg-[#F7F8FA] px-4 py-14">
@@ -420,73 +665,45 @@ function LoginForm() {
               animate="show"
               className="relative"
             >
-              {/* Heading (animates when the mode changes) */}
+              {/* Heading */}
               <motion.div variants={rise}>
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.div
-                    key={mode}
+                    key={step}
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -8 }}
                     transition={{ duration: 0.22 }}
                   >
                     <h1 className="text-4xl font-bold tracking-tight text-[#0E1B4D]">
-                      {isRegister ? (
-                        <>
-                          Create your{" "}
-                          <span className="font-serif italic text-[#3D3FA1]">
-                            account
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          Welcome{" "}
-                          <span className="font-serif italic text-[#3D3FA1]">
-                            back
-                          </span>
-                        </>
-                      )}
+                      {heading.title}
                     </h1>
                     <p className="mt-3 text-[15px] text-[#97A0AC]">
-                      {isRegister
-                        ? "Sign up to manage your orders and enquiries."
-                        : "Log in to continue to Alpha Flex India."}
+                      {heading.subtitle}
                     </p>
                   </motion.div>
                 </AnimatePresence>
               </motion.div>
 
-              {/* Mode tabs with sliding underline */}
-              <motion.div
-                variants={rise}
-                className="mt-8 flex gap-8 border-b border-[#0E1B4D]/10"
-              >
-                {(["login", "register"] as Mode[]).map((m) => (
+              {/* Selected email chip for steps after email */}
+              {step !== "email" && (
+                <motion.div
+                  variants={rise}
+                  className="mt-6 flex items-center justify-between gap-3 rounded-xl border border-[#0E1B4D]/10 bg-[#F7F8FA] px-4 py-3"
+                >
+                  <span className="truncate text-sm font-medium text-[#0E1B4D]">
+                    {email}
+                  </span>
                   <button
-                    key={m}
                     type="button"
-                    onClick={() => switchMode(m)}
-                    className={`relative pb-3 text-sm font-semibold transition-colors duration-300 ${
-                      mode === m
-                        ? "text-[#0E1B4D]"
-                        : "text-[#97A0AC] hover:text-[#0E1B4D]"
-                    }`}
+                    onClick={resetToEmail}
+                    className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#3D3FA1] hover:underline"
                   >
-                    {m === "login" ? "Log in" : "Sign up"}
-                    {mode === m && (
-                      <motion.span
-                        layoutId="auth-underline"
-                        className="absolute -bottom-px left-0 right-0 h-px bg-[#0E1B4D]"
-                        transition={{
-                          type: "spring",
-                          stiffness: 420,
-                          damping: 34,
-                        }}
-                      />
-                    )}
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Change
                   </button>
-                ))}
-              </motion.div>
+                </motion.div>
+              )}
 
               {/* Form */}
               <motion.form
@@ -494,15 +711,83 @@ function LoginForm() {
                 onSubmit={handleSubmit}
                 className="mt-8 flex flex-col"
               >
-                {/* Register-only: name + phone */}
-                <AnimatePresence initial={false}>
-                  {isRegister && (
-                    <motion.div
-                      key="register-top"
-                      {...expand}
-                      className="-mx-1 overflow-hidden"
-                    >
-                      <div className="space-y-5 px-1 pb-5 pt-1">
+                {/* STEP 1: Email */}
+                {step === "email" && (
+                  <Field
+                    id="email"
+                    label="Gmail address"
+                    icon={Mail}
+                    type="email"
+                    placeholder="you@gmail.com"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                )}
+
+                {/* STEP 2A: Password login */}
+                {step === "password" && (
+                  <Field
+                    id="password"
+                    label="Password"
+                    icon={Lock}
+                    type={showPassword ? "text" : "password"}
+                    placeholder="Enter your password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    trailing={passwordToggle}
+                  />
+                )}
+
+                {/* STEP 2B: OTP verification */}
+                {step === "otp" && (
+                  <div className="space-y-4">
+                    <Field
+                      id="otp"
+                      label="6-digit OTP"
+                      icon={KeyRound}
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
+                      placeholder="Enter 6-digit code"
+                      autoComplete="one-time-code"
+                      value={otp}
+                      onChange={(e) =>
+                        setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))
+                      }
+                      required
+                    />
+
+                    <div className="flex items-center justify-between text-xs text-[#97A0AC]">
+                      <span>Code expires in 10 minutes.</span>
+                      <button
+                        type="button"
+                        onClick={handleResendOtp}
+                        disabled={resendSeconds > 0 || resending}
+                        className="inline-flex items-center gap-1 font-semibold text-[#3D3FA1] hover:underline disabled:cursor-not-allowed disabled:text-[#97A0AC] disabled:no-underline"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${resending ? "animate-spin" : ""}`}
+                        />
+                        {resendSeconds > 0
+                          ? `Resend in ${resendSeconds}s`
+                          : resending
+                            ? "Sending..."
+                            : "Resend OTP"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 3: Create password (+ profile for brand-new users) */}
+                {step === "set-password" && (
+                  <div className="space-y-5">
+                    {needsProfile && (
+                      <>
                         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                           <Field
                             id="firstName"
@@ -540,67 +825,54 @@ function LoginForm() {
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
                         />
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                      </>
+                    )}
 
-                {/* Email */}
-                <Field
-                  id="email"
-                  label="Email address"
-                  icon={Mail}
-                  type="email"
-                  placeholder="you@company.com"
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                />
+                    <div>
+                      <Field
+                        id="newPassword"
+                        label="Create password"
+                        icon={Lock}
+                        type={showPassword ? "text" : "password"}
+                        placeholder="At least 8 characters (letters & numbers)"
+                        autoComplete="new-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        required
+                        minLength={8}
+                        trailing={passwordToggle}
+                      />
+                      <p className="mt-2 text-xs text-[#97A0AC]">
+                        Must be at least 8 characters and include both letters
+                        and numbers.
+                      </p>
+                    </div>
 
-                {/* Password */}
-                <div className="mt-5">
-                  <Field
-                    id="password"
-                    label="Password"
-                    icon={Lock}
-                    type={showPassword ? "text" : "password"}
-                    placeholder={
-                      isRegister
-                        ? "At least 8 characters"
-                        : "Enter your password"
-                    }
-                    autoComplete={
-                      isRegister ? "new-password" : "current-password"
-                    }
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                    minLength={isRegister ? 8 : undefined}
-                    trailing={passwordToggle}
-                  />
-                </div>
+                    <Field
+                      id="confirmPassword"
+                      label="Confirm password"
+                      icon={Lock}
+                      type={showPassword ? "text" : "password"}
+                      placeholder="Re-enter your password"
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      required
+                    />
+                  </div>
+                )}
 
-                {/* Confirm password (register only) */}
-                <AnimatePresence initial={false}>
-                  {isRegister && (
+                {/* Info message */}
+                <AnimatePresence>
+                  {infoMessage && !error && (
                     <motion.div
-                      key="register-confirm"
-                      {...expand}
-                      className="-mx-1 overflow-hidden"
+                      initial={{ opacity: 0, y: -6, height: 0 }}
+                      animate={{ opacity: 1, y: 0, height: "auto" }}
+                      exit={{ opacity: 0, y: -6, height: 0 }}
+                      className="overflow-hidden"
                     >
-                      <div className="px-1 pb-1 pt-5">
-                        <Field
-                          id="confirmPassword"
-                          label="Confirm password"
-                          icon={Lock}
-                          type={showPassword ? "text" : "password"}
-                          placeholder="Re-enter your password"
-                          autoComplete="new-password"
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                          required
-                        />
+                      <div className="mt-5 rounded-xl border border-[#3D3FA1]/15 bg-[#3D3FA1]/5 px-4 py-3 text-sm text-[#0E1B4D]">
+                        {infoMessage}
                       </div>
                     </motion.div>
                   )}
@@ -638,18 +910,19 @@ function LoginForm() {
                   {loading ? (
                     <>
                       <Loader2 className="h-5 w-5 animate-spin" />
-                      {isRegister ? "Creating account..." : "Logging in..."}
+                      {buttonLabel()}
                     </>
                   ) : (
                     <>
-                      {isRegister ? "Create account" : "Continue"}
+                      {buttonLabel()}
                       <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover/btn:translate-x-1" />
                     </>
                   )}
                 </motion.button>
               </motion.form>
 
-              {/* Divider */}
+              {/* Google login temporarily disabled (commented out, not deleted) */}
+              {/*
               <motion.div
                 variants={rise}
                 className="my-7 flex items-center gap-4"
@@ -659,7 +932,6 @@ function LoginForm() {
                 <div className="h-px flex-1 bg-[#0E1B4D]/10" />
               </motion.div>
 
-              {/* Google */}
               <motion.div variants={rise}>
                 <motion.button
                   type="button"
@@ -693,6 +965,7 @@ function LoginForm() {
                   Continue with Google
                 </motion.button>
               </motion.div>
+              */}
 
               {/* Terms */}
               <motion.p

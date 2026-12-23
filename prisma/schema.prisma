@@ -353,3 +353,28 @@ model brandaccess {
   @@index([brand], map: "BrandAccess_brand_idx")
   @@index([email], map: "BrandAccess_email_idx")
 }
+
+model emailotp {
+  id                    String           @id
+  email                 String
+  otpHash               String
+  purpose               emailotp_purpose
+  attempts              Int              @default(0)
+  maxAttempts           Int              @default(5)
+  expiresAt             DateTime
+  lastSentAt            DateTime
+  verifiedAt            DateTime?
+  verificationTokenHash String?          @db.VarChar(128)
+  consumedAt            DateTime?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  @@index([email], map: "EmailOtp_email_idx")
+  @@index([expiresAt], map: "EmailOtp_expiresAt_idx")
+  @@index([verificationTokenHash], map: "EmailOtp_verificationTokenHash_idx")
+}
+
+enum emailotp_purpose {
+  SIGNUP
+  SET_PASSWORD
+}
