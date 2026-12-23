@@ -603,6 +603,11 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/auth";
 import { STORE_OUT_OF_STOCK } from "@/lib/store-config";
+import {
+  NOT_ELIGIBLE_MESSAGE,
+  getCurrentUserBrandAccess,
+  isCurrentUserEligibleForBrand,
+} from "@/lib/auth/brand-access";
 
 
 //get function ------------->view  cart
@@ -643,6 +648,8 @@ export async function GET() {
                     id: true,
                     name: true,
                     slug: true,
+                    brand: true,
+                    deletedAt: true,
                     productimage: {
                       orderBy: {
                         sortOrder: "asc",
@@ -685,8 +692,20 @@ export async function GET() {
       );
     }
 
-    // 4. Calculate totals
-    const items = cart.cartitem.map((item) => {
+    // 4. Filter out restricted/deleted items and calculate totals
+    const { allowedBrands } = await getCurrentUserBrandAccess();
+    const visibleCartItems = cart.cartitem.filter((item) => {
+      const product = item.productvariant.product;
+      if (product.deletedAt || item.productvariant.deletedAt) {
+        return false;
+      }
+      if (product.brand && !allowedBrands.includes(product.brand)) {
+        return false;
+      }
+      return true;
+    });
+
+    const items = visibleCartItems.map((item) => {
       const variant = item.productvariant;
 
       const price = Number(variant.price);
@@ -826,10 +845,17 @@ export async function POST(request: Request) {
 
       include: {
         inventory: true,
+        product: {
+          select: {
+            brand: true,
+            status: true,
+            deletedAt: true,
+          },
+        },
       },
     });
 
-    if (!variant) {
+    if (!variant || variant.deletedAt || variant.product.deletedAt) {
       return NextResponse.json(
         {
           success: false,
@@ -839,8 +865,31 @@ export async function POST(request: Request) {
       );
     }
 
-    // 5. Check if variant is active
-    if (!variant.isActive) {
+    if (!(await isCurrentUserEligibleForBrand(variant.product.brand))) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: NOT_ELIGIBLE_MESSAGE,
+        },
+        { status: 403 }
+      );
+    }
+
+    // 5. Check if variant and product are active & in stock
+    if (
+      variant.product.status === "OUT_OF_STOCK" ||
+      variant.isOutOfStock
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "This product is currently out of stock",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!variant.isActive || variant.product.status !== "ACTIVE") {
       return NextResponse.json(
         {
           success: false,
@@ -1148,18 +1197,58 @@ export async function PATCH(request: Request) {
         productvariant: {
           include: {
             inventory: true,
+            product: {
+              select: {
+                brand: true,
+                status: true,
+                deletedAt: true,
+              },
+            },
           },
         },
       },
     });
 
-    if (!cartItem) {
+    if (
+      !cartItem ||
+      cartItem.productvariant.deletedAt ||
+      cartItem.productvariant.product.deletedAt
+    ) {
       return NextResponse.json(
         {
           success: false,
           message: "Cart item not found",
         },
         { status: 404 }
+      );
+    }
+
+    if (
+      !(await isCurrentUserEligibleForBrand(
+        cartItem.productvariant.product.brand
+      ))
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: NOT_ELIGIBLE_MESSAGE,
+        },
+        { status: 403 }
+      );
+    }
+
+    if (
+      cartItem.productvariant.product.status === "OUT_OF_STOCK" ||
+      cartItem.productvariant.isOutOfStock ||
+      !cartItem.productvariant.isActive ||
+      cartItem.productvariant.product.status !== "ACTIVE"
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "This product is currently out of stock",
+        },
+        { status: 400 }
       );
     }
 

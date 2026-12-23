@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { product_brand } from "@/generated/prisma/enums";
+import { requireAdmin } from "@/lib/auth/admin";
+import { getCurrentUserBrandAccess } from "@/lib/auth/brand-access";
 
 type ProductImageInput = {
   url: string;
@@ -29,92 +32,114 @@ export async function GET(request: NextRequest) {
     const categorySlug = searchParams.get("category");
     const slug = searchParams.get("slug");
     const search = searchParams.get("search");
+    const brandParam = searchParams.get("brand");
 
-    // let products = await prisma.product.findMany({
-    //   where: {
-    //     status: "ACTIVE",
+    const validBrands = new Set<product_brand>([
+      product_brand.MEESHO,
+      product_brand.VALMO,
+      product_brand.PLAIN_POLY,
+    ]);
+    const brandUpper = brandParam?.trim().toUpperCase() as
+      | product_brand
+      | undefined;
+    const brand =
+      brandUpper && validBrands.has(brandUpper) ? brandUpper : undefined;
 
-    //     ...(categorySlug
-    //       ? {
-    //           category: {
-    //             slug: categorySlug,
-    //             isActive: true,
-    //           },
-    //         }
-    //       : {}),
+    const { allowedBrands } = await getCurrentUserBrandAccess();
 
-    //     ...(slug
-    //       ? {
-    //           slug,
-    //         }
-    //       : {}),
-    //   },
+    if (brand && !allowedBrands.includes(brand)) {
+      return NextResponse.json(
+        {
+          success: true,
+          count: 0,
+          data: [],
+        },
+        { status: 200 }
+      );
+    }
 
-    //   orderBy: {
-    //     createdAt: "desc",
-    //   },
+    let products = await prisma.product.findMany({
+      where: {
+        deletedAt: null,
+        status: {
+          in: ["ACTIVE", "OUT_OF_STOCK"],
+        },
+        ...(brand
+          ? { brand }
+          : {
+              OR: [
+                { brand: { in: allowedBrands } },
+                { brand: null },
+              ],
+            }),
+        ...(categorySlug
+          ? {
+              category: {
+                slug: categorySlug,
+                isActive: true,
+              },
+            }
+          : {}),
+        ...(slug ? { slug } : {}),
+      },
+      orderBy: {
+        createdAt: "desc",
+      },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        description: true,
+        brand: true,
+        status: true,
+        category: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+          },
+        },
+        productimage: {
+          orderBy: {
+            sortOrder: "asc",
+          },
+          select: {
+            id: true,
+            url: true,
+            altText: true,
+            sortOrder: true,
+          },
+        },
+        productvariant: {
+          where: {
+            isActive: true,
+            deletedAt: null,
+          },
+          orderBy: {
+            price: "asc",
+          },
+          select: {
+            id: true,
+            name: true,
+            size: true,
+            unit: true,
+            sku: true,
+            price: true,
+            comparePrice: true,
+            isOutOfStock: true,
+          },
+        },
+      },
+    });
 
-    //   select: {
-    //     id: true,
-    //     name: true,
-    //     slug: true,
-    //     description: true,
-    //     status: true,
-
-    //     category: {
-    //       select: {
-    //         id: true,
-    //         name: true,
-    //         slug: true,
-    //       },
-    //     },
-
-    //     productimage: {
-    //       orderBy: {
-    //         sortOrder: "asc",
-    //       },
-    //       select: {
-    //         id: true,
-    //         url: true,
-    //         altText: true,
-    //         sortOrder: true,
-    //       },
-    //     },
-
-    //     productvariant: {
-    //       where: {
-    //         isActive: true,
-    //       },
-    //       orderBy: {
-    //         price: "asc",
-    //       },
-    //       select: {
-    //         id: true,
-    //         name: true,
-    //         size: true,
-    //         unit: true,
-    //         sku: true,
-    //         price: true,
-    //         comparePrice: true,
-    //       },
-    //     },
-    //   },
-    // });
-
-    // if (search && search.trim()) {
-    //   const q = search.trim().toLowerCase();
-    //   products = products.filter(
-    //     (product) =>
-    //       product.name?.toLowerCase().includes(q) ||
-    //       product.description?.toLowerCase().includes(q)
-    //   );
-    // }
-    const products = await prisma.product.findMany({
-  where: {
-    status: "ACTIVE",
-  },
-  take: 10,
-});
+    if (search && search.trim()) {
+      const q = search.trim().toLowerCase();
+      products = products.filter(
+        (product) =>
+          product.name?.toLowerCase().includes(q) ||
+          product.description?.toLowerCase().includes(q)
+      );
+    }
 
     return NextResponse.json(
       {
@@ -140,6 +165,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const authResult = await requireAdmin();
+    if (!authResult.ok) {
+      return authResult.response;
+    }
+
     const body = await request.json();
 
     const {

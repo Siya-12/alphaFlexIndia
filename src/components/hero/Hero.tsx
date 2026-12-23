@@ -14,6 +14,7 @@ const stats = [
 
 const brands = [
   {
+    brandKey: "MEESHO" as const,
     label: "Meesho",
     title: "Meesho Branded Products",
     description: "Branded courier bags made to Meesho packaging standards.",
@@ -24,6 +25,7 @@ const brands = [
     glow: "rgba(98, 9, 79, 0.10)",
   },
   {
+    brandKey: "VALMO" as const,
     label: "Valmo",
     title: "Valmo Branded Products",
     description: "Tamper-proof bags built for Valmo logistics.",
@@ -34,6 +36,7 @@ const brands = [
     glow: "rgba(20, 87, 137, 0.10)",
   },
   {
+    brandKey: "PLAIN_POLY" as const,
     label: "Plain",
     title: "Plain Poly Courier Bags",
     description: "Durable plain courier bags for every shipping need.",
@@ -213,6 +216,34 @@ function PuzzleImage() {
 
 export function BrandedProductsCards() {
   const reduce = useReducedMotion();
+  const [allowedBrands, setAllowedBrands] = useState<string[]>([
+    "PLAIN_POLY",
+  ]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetch("/api/auth/brand-access", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((result) => {
+        if (
+          !cancelled &&
+          result?.success &&
+          Array.isArray(result?.data?.allowedBrands)
+        ) {
+          setAllowedBrands(result.data.allowedBrands);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const visibleBrands = brands.filter((b) =>
+    allowedBrands.includes(b.brandKey)
+  );
 
   return (
     <section className="w-full bg-surface px-3 py-16 sm:px-6 lg:px-10 lg:py-20">
@@ -241,7 +272,7 @@ export function BrandedProductsCards() {
         viewport={{ once: true, margin: "-80px" }}
         className="mx-auto grid max-w-7xl grid-cols-1 gap-6 md:grid-cols-3"
       >
-        {brands.map((brand) => (
+        {visibleBrands.map((brand) => (
           <motion.div
             key={brand.title}
             variants={item}

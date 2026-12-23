@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import {
+  NOT_ELIGIBLE_MESSAGE,
+  isCurrentUserEligibleForBrand,
+} from "@/lib/auth/brand-access";
 
 type RouteContext = {
   params: Promise<{
@@ -27,7 +31,10 @@ export async function GET(
     const product = await prisma.product.findFirst({
       where: {
         slug,
-        status: "ACTIVE",
+        deletedAt: null,
+        status: {
+          in: ["ACTIVE", "OUT_OF_STOCK"],
+        },
       },
 
       select: {
@@ -35,6 +42,7 @@ export async function GET(
         name: true,
         slug: true,
         description: true,
+        brand: true,
         status: true,
 
         category: {
@@ -61,6 +69,7 @@ export async function GET(
        productvariant: {
   where: {
     isActive: true,
+    deletedAt: null,
   },
 
   orderBy: {
@@ -75,6 +84,7 @@ export async function GET(
     sku: true,
     price: true,
     comparePrice: true,
+    isOutOfStock: true,
 
     inventory: {
       select: {
@@ -95,6 +105,17 @@ export async function GET(
           message: "Product not found",
         },
         { status: 404 }
+      );
+    }
+
+    const eligible = await isCurrentUserEligibleForBrand(product.brand);
+    if (!eligible) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: NOT_ELIGIBLE_MESSAGE,
+        },
+        { status: 403 }
       );
     }
 

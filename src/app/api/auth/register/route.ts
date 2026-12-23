@@ -1,6 +1,13 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/auth/password";
+import { hashSecretValue } from "@/lib/auth/otp";
+import {
+  isGmailAddress,
+  normalizeEmail,
+  validatePassword,
+} from "@/lib/auth/validation";
 
 interface RegisterRequest {
   firstName: string;
@@ -8,6 +15,7 @@ interface RegisterRequest {
   email: string;
   phone?: string;
   password: string;
+  verificationToken: string;
 }
 
 export async function POST(request: Request) {
@@ -24,6 +32,7 @@ export async function POST(request: Request) {
       email,
       phone,
       password,
+      verificationToken,
     } = body;
 
     // --------------------------------------------------
@@ -40,14 +49,25 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!verificationToken || typeof verificationToken !== "string") {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Gmail OTP verification is required before registering.",
+        },
+        { status: 400 }
+      );
+    }
+
     // --------------------------------------------------
     // 3. Clean user input
     // --------------------------------------------------
 
     const cleanFirstName = firstName.trim();
     const cleanLastName = lastName?.trim() || null;
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = normalizeEmail(email);
     const cleanPhone = phone?.trim() || null;
+    const cleanToken = verificationToken.trim();
 
     // --------------------------------------------------
     // 4. Validate first name
@@ -64,38 +84,66 @@ export async function POST(request: Request) {
     }
 
     // --------------------------------------------------
-    // 5. Validate email
+    // 5. Validate Gmail address
     // --------------------------------------------------
 
-    const emailRegex =
-      /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-    if (!emailRegex.test(cleanEmail)) {
+    if (!isGmailAddress(cleanEmail)) {
       return NextResponse.json(
         {
           success: false,
-          message: "Please provide a valid email address.",
+          message: "Please provide a valid Gmail address (@gmail.com).",
         },
         { status: 400 }
       );
     }
 
     // --------------------------------------------------
-    // 6. Validate password
+    // 6. Validate password (min 8 chars, letters + numbers)
     // --------------------------------------------------
 
-    if (password.length < 8) {
+    const passwordCheck = validatePassword(password);
+    if (!passwordCheck.valid) {
       return NextResponse.json(
         {
           success: false,
-          message: "Password must contain at least 8 characters.",
+          message: passwordCheck.message,
         },
         { status: 400 }
       );
     }
 
     // --------------------------------------------------
-    // 7. Check whether user already exists
+    // 7. Verify OTP session token on server
+    // --------------------------------------------------
+
+    const now = new Date();
+    const tokenHash = hashSecretValue(cleanToken);
+
+    const otpRecord = await prisma.emailotp.findFirst({
+      where: {
+        email: cleanEmail,
+        purpose: "SIGNUP",
+        verificationTokenHash: tokenHash,
+        verifiedAt: { not: null },
+        consumedAt: null,
+        expiresAt: { gt: now },
+      },
+      orderBy: { verifiedAt: "desc" },
+    });
+
+    if (!otpRecord) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            "OTP verification session is invalid or expired. Please verify a new OTP.",
+        },
+        { status: 400 }
+      );
+    }
+
+    // --------------------------------------------------
+    // 8. Check whether user already exists
     // --------------------------------------------------
 
     const existingUser = await prisma.user.findUnique({
@@ -115,29 +163,61 @@ export async function POST(request: Request) {
     }
 
     // --------------------------------------------------
-    // 8. Hash password
+    // 9. Hash password
     // --------------------------------------------------
 
     const hashedPassword = await hashPassword(password);
 
     // --------------------------------------------------
-    // 9. Create user
+    // 10. Consume OTP token and create user atomically
     // --------------------------------------------------
 
-    const user = await prisma.user.create({
-      data: {
-        id: crypto.randomUUID(),
-        firstName: cleanFirstName,
-        lastName: cleanLastName,
-        email: cleanEmail,
-        phone: cleanPhone,
-        password: hashedPassword,
-         updatedAt: new Date(),
-      },
+    const txResult = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.emailotp.updateMany({
+        where: {
+          id: otpRecord.id,
+          consumedAt: null,
+          verifiedAt: { not: null },
+          expiresAt: { gt: now },
+        },
+        data: {
+          consumedAt: now,
+          updatedAt: now,
+        },
+      });
+
+      if (claimed.count === 0) {
+        return null;
+      }
+
+      return tx.user.create({
+        data: {
+          id: crypto.randomUUID(),
+          firstName: cleanFirstName,
+          lastName: cleanLastName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          password: hashedPassword,
+          updatedAt: now,
+        },
+      });
     });
 
+    if (!txResult) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            "This verification session has already been used. Please request a new OTP.",
+        },
+        { status: 409 }
+      );
+    }
+
+    const user = txResult;
+
     // --------------------------------------------------
-    // 10. Return safe user data
+    // 11. Return safe user data
     // --------------------------------------------------
 
     return NextResponse.json(

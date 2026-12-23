@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/auth";
+import { getCurrentUserBrandAccess } from "@/lib/auth/brand-access";
 
 
 type GuestCartItem = {
@@ -79,6 +80,8 @@ export async function POST(request: Request) {
     // 4. Sync every guest item
     // ---------------------------------------------
 
+    const { allowedBrands } = await getCurrentUserBrandAccess();
+
     for (const guestItem of guestItems) {
       if (
         !guestItem.variantId ||
@@ -88,12 +91,22 @@ export async function POST(request: Request) {
         continue;
       }
 
-      // Make sure variant exists and is active
+      // Make sure variant exists, is active, is in stock, and user is eligible for its brand
       const variant =
         await prisma.productvariant.findFirst({
           where: {
             id: guestItem.variantId,
             isActive: true,
+            isOutOfStock: false,
+            deletedAt: null,
+            product: {
+              status: "ACTIVE",
+              deletedAt: null,
+              OR: [
+                { brand: { in: allowedBrands } },
+                { brand: null },
+              ],
+            },
           },
           select: {
             id: true,

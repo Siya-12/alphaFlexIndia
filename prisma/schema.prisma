@@ -157,16 +157,20 @@ model product {
   name           String
   slug           String           @unique(map: "Product_slug_key")
   description    String?          @db.Text
+  brand          product_brand?
   status         product_status   @default(DRAFT)
   categoryId     String
+  deletedAt      DateTime?
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
   category       category         @relation(fields: [categoryId], references: [id], map: "Product_categoryId_fkey")
   productimage   productimage[]
   productvariant productvariant[]
 
+  @@index([brand], map: "Product_brand_idx")
   @@index([categoryId], map: "Product_categoryId_idx")
   @@index([createdAt], map: "Product_createdAt_idx")
+  @@index([deletedAt], map: "Product_deletedAt_idx")
   @@index([status], map: "Product_status_idx")
 }
 
@@ -189,6 +193,8 @@ model productvariant {
   sku          String      @unique(map: "ProductVariant_sku_key")
   price        Decimal     @db.Decimal(10, 2)
   isActive     Boolean     @default(true)
+  isOutOfStock Boolean     @default(false)
+  deletedAt    DateTime?
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
   comparePrice Decimal?    @db.Decimal(10, 2)
@@ -199,6 +205,7 @@ model productvariant {
   orderitem    orderitem[]
   product      product     @relation(fields: [productId], references: [id], onDelete: Cascade, map: "ProductVariant_productId_fkey")
 
+  @@index([deletedAt], map: "ProductVariant_deletedAt_idx")
   @@index([isActive], map: "ProductVariant_isActive_idx")
   @@index([productId], map: "ProductVariant_productId_idx")
   @@index([size], map: "ProductVariant_size_idx")
@@ -325,4 +332,49 @@ enum product_status {
   ACTIVE
   INACTIVE
   OUT_OF_STOCK
+}
+
+enum product_brand {
+  MEESHO
+  VALMO
+  PLAIN_POLY
+}
+
+model brandaccess {
+  id             String        @id
+  brand          product_brand
+  externalUserId String?
+  email          String
+  contact        String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@unique([brand, email], map: "BrandAccess_brand_email_key")
+  @@index([brand], map: "BrandAccess_brand_idx")
+  @@index([email], map: "BrandAccess_email_idx")
+}
+
+model emailotp {
+  id                    String           @id
+  email                 String
+  otpHash               String
+  purpose               emailotp_purpose
+  attempts              Int              @default(0)
+  maxAttempts           Int              @default(5)
+  expiresAt             DateTime
+  lastSentAt            DateTime
+  verifiedAt            DateTime?
+  verificationTokenHash String?          @db.VarChar(128)
+  consumedAt            DateTime?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  @@index([email], map: "EmailOtp_email_idx")
+  @@index([expiresAt], map: "EmailOtp_expiresAt_idx")
+  @@index([verificationTokenHash], map: "EmailOtp_verificationTokenHash_idx")
+}
+
+enum emailotp_purpose {
+  SIGNUP
+  SET_PASSWORD
 }

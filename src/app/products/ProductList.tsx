@@ -10,6 +10,7 @@ type Variant = {
   sku: string;
   price: number;
   comparePrice: number | null;
+  isOutOfStock?: boolean;
 };
 
 type Product = {
@@ -17,6 +18,7 @@ type Product = {
   name: string;
   slug: string;
   description: string | null;
+  status?: string;
 
   category: {
     id: string;
@@ -64,6 +66,10 @@ export default function ProductList() {
 }, []);
 
   function addToCart(product: Product, variant: Variant) {
+    if (product.status === "OUT_OF_STOCK" || variant.isOutOfStock) {
+      return;
+    }
+
     const existingCart = localStorage.getItem("guestCart");
 
     const cart = existingCart
@@ -139,6 +145,10 @@ export default function ProductList() {
 
       {products.map((product) => {
         const variant = product.productvariant[0];
+        const isOutOfStock =
+          product.status === "OUT_OF_STOCK" ||
+          !variant ||
+          Boolean(variant.isOutOfStock);
 
         return (
           <div
@@ -177,6 +187,12 @@ export default function ProductList() {
                 {product.name}
               </h2>
 
+              {isOutOfStock && (
+                <p className="mt-1 text-xs font-semibold text-red-600">
+                  Out of Stock
+                </p>
+              )}
+
               {product.description && (
                 <p className="text-gray-600 text-sm mt-2 line-clamp-2">
                   {product.description}
@@ -203,9 +219,10 @@ export default function ProductList() {
                     onClick={() =>
                       addToCart(product, variant)
                     }
-                    className="w-full mt-5 bg-black text-white py-3 rounded-lg hover:bg-gray-800 transition"
+                    disabled={isOutOfStock}
+                    className="w-full mt-5 bg-black text-white py-3 rounded-lg hover:bg-gray-800 transition disabled:bg-gray-400 disabled:cursor-not-allowed"
                   >
-                    Add to Cart
+                    {isOutOfStock ? "Out of Stock" : "Add to Cart"}
                   </button>
                 </>
               )}

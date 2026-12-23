@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
+import { formatOrderStatus } from "@/lib/order-status";
 
 type OrderDetail = {
   id: string;
@@ -117,7 +118,9 @@ export default function OrderDetailPage() {
           <div className="space-y-3">
             {order.orderstatushistory.map((entry) => (
               <div key={entry.id} className="flex justify-between text-sm">
-                <span className="font-medium">{entry.status}</span>
+                <span className="font-medium">
+                  {formatOrderStatus(entry.status)}
+                </span>
                 <span className="text-gray-500">
                   {new Date(entry.createdAt).toLocaleString()}
                 </span>
@@ -131,7 +134,7 @@ export default function OrderDetailPage() {
             <h2 className="text-xl font-semibold mb-4">Shipment</h2>
 
             <p className="text-sm mb-2">
-              Status: <span className="font-medium">{order.shipment.status}</span>
+              Status: <span className="font-medium">{formatOrderStatus(order.shipment.status)}</span>
             </p>
 
             {order.shipment.trackingNumber && (
@@ -144,7 +147,7 @@ export default function OrderDetailPage() {
             <div className="space-y-3">
               {order.shipment.trackingevent.map((event) => (
                 <div key={event.id} className="text-sm border-l-2 border-gray-200 pl-4">
-                  <p className="font-medium">{event.status}</p>
+                  <p className="font-medium">{formatOrderStatus(event.status)}</p>
                   {event.location && <p className="text-gray-500">{event.location}</p>}
                   {event.description && (
                     <p className="text-gray-500">{event.description}</p>

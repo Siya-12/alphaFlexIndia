@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { formatOrderStatus } from "@/lib/order-status";
 
 type Order = {
   id: string;
@@ -88,7 +89,7 @@ export default function OrdersPage() {
                 <div className="text-right">
                   <p className="font-semibold">₹{Number(order.total).toFixed(2)}</p>
                   <span className="inline-block mt-2 text-xs font-medium px-3 py-1 rounded-full bg-gray-100">
-                    {order.status}
+                    {formatOrderStatus(order.status)}
                   </span>
                 </div>
               </div>
