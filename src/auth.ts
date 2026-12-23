@@ -1,9 +1,11 @@
 import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
-import Google from "next-auth/providers/google";
+// Google login temporarily disabled (commented out, not deleted)
+// import Google from "next-auth/providers/google";
 
 import { prisma } from "@/lib/prisma";
 import { verifyPassword } from "@/lib/auth/password";
+import { isGoogleOAuthPlaceholder } from "@/lib/auth/validation";
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   providers: [
@@ -42,6 +44,11 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           return null;
         }
 
+        // Reject legacy Google-only placeholders until user sets a password via OTP
+        if (isGoogleOAuthPlaceholder(user.password)) {
+          return null;
+        }
+
         const passwordValid = await verifyPassword(password, user.password);
 
         if (!passwordValid) {
@@ -57,10 +64,11 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       },
     }),
 
-    Google({
-      clientId: process.env.AUTH_GOOGLE_ID!,
-      clientSecret: process.env.AUTH_GOOGLE_SECRET!,
-    }),
+    // Google login temporarily disabled (commented out, not deleted)
+    // Google({
+    //   clientId: process.env.AUTH_GOOGLE_ID!,
+    //   clientSecret: process.env.AUTH_GOOGLE_SECRET!,
+    // }),
   ],
 
   session: {
@@ -68,60 +76,64 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   },
 
   callbacks: {
-    // Make sure every Google user exists in our own user table
-    async signIn({ user, account }) {
-      if (account?.provider !== "google") {
-        return true;
-      }
+    // Google login temporarily disabled (commented out, not deleted)
+    // // Make sure every Google user exists in our own user table
+    // async signIn({ user, account }) {
+    //   if (account?.provider !== "google") {
+    //     return true;
+    //   }
+    //
+    //   if (!user.email) {
+    //     return false;
+    //   }
+    //
+    //   const email = user.email.trim().toLowerCase();
+    //
+    //   const existing = await prisma.user.findUnique({
+    //     where: { email },
+    //   });
+    //
+    //   if (existing) {
+    //     return existing.isActive;
+    //   }
+    //
+    //   const fullName = (user.name ?? email.split("@")[0]).trim();
+    //   const [firstName, ...rest] = fullName.split(" ");
+    //
+    //   await prisma.user.create({
+    //     data: {
+    //       id: crypto.randomUUID(),
+    //       email,
+    //       firstName,
+    //       lastName: rest.join(" ") || null,
+    //       // Placeholder: Google users never log in with a password
+    //       password: `google-oauth:${crypto.randomUUID()}`,
+    //       updatedAt: new Date(),
+    //     },
+    //   });
+    //
+    //   return true;
+    // },
 
-      if (!user.email) {
-        return false;
-      }
-
-      const email = user.email.trim().toLowerCase();
-
-      const existing = await prisma.user.findUnique({
-        where: { email },
-      });
-
-      if (existing) {
-        return existing.isActive;
-      }
-
-      const fullName = (user.name ?? email.split("@")[0]).trim();
-      const [firstName, ...rest] = fullName.split(" ");
-
-      await prisma.user.create({
-        data: {
-          id: crypto.randomUUID(),
-          email,
-          firstName,
-          lastName: rest.join(" ") || null,
-          // Placeholder: Google users never log in with a password
-          password: `google-oauth:${crypto.randomUUID()}`,
-          updatedAt: new Date(),
-        },
-      });
-
-      return true;
-    },
-
-    async jwt({ token, user, account }) {
+    async jwt({ token, user /* , account */ }) {
       if (user) {
-        if (account?.provider === "google" && user.email) {
-          // Use OUR database id, not Google's
-          const dbUser = await prisma.user.findUnique({
-            where: { email: user.email.trim().toLowerCase() },
-          });
-
-          if (dbUser) {
-            token.id = dbUser.id;
-            token.role = dbUser.role;
-          }
-        } else {
-          token.id = user.id;
-          token.role = user.role;
-        }
+        // Google login temporarily disabled (commented out, not deleted)
+        // if (account?.provider === "google" && user.email) {
+        //   // Use OUR database id, not Google's
+        //   const dbUser = await prisma.user.findUnique({
+        //     where: { email: user.email.trim().toLowerCase() },
+        //   });
+        //
+        //   if (dbUser) {
+        //     token.id = dbUser.id;
+        //     token.role = dbUser.role;
+        //   }
+        // } else {
+        //   token.id = user.id;
+        //   token.role = user.role;
+        // }
+        token.id = user.id;
+        token.role = user.role;
       }
 
       return token;
