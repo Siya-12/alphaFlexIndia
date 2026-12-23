@@ -388,7 +388,7 @@ export async function POST(request: NextRequest) {
 }
 
 /**
- * Mark a product or an individual variant (size/pack) Out of Stock / In Stock.
+ * Update a product (stock status / description) or variant (stock status / rate).
  */
 export async function PATCH(request: NextRequest) {
   try {
@@ -403,10 +403,18 @@ export async function PATCH(request: NextRequest) {
     const variantId =
       typeof body?.variantId === "string" ? body.variantId.trim() : "";
     const outOfStock = body?.outOfStock;
+    const hasOutOfStock = typeof outOfStock === "boolean";
+    const hasDescription =
+      body && Object.prototype.hasOwnProperty.call(body, "description");
+    const hasPrice =
+      body && Object.prototype.hasOwnProperty.call(body, "price");
 
-    if (typeof outOfStock !== "boolean") {
+    if (!hasOutOfStock && !hasDescription && !hasPrice) {
       return NextResponse.json(
-        { success: false, message: "outOfStock boolean is required" },
+        {
+          success: false,
+          message: "Provide outOfStock, description, or price to update",
+        },
         { status: 400 }
       );
     }
@@ -426,19 +434,39 @@ export async function PATCH(request: NextRequest) {
         );
       }
 
+      const data: {
+        isOutOfStock?: boolean;
+        price?: number;
+        updatedAt: Date;
+      } = { updatedAt: now };
+
+      if (hasOutOfStock) {
+        data.isOutOfStock = outOfStock;
+      }
+
+      if (hasPrice) {
+        const numericPrice = Number(body.price);
+        if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+          return NextResponse.json(
+            { success: false, message: "Rate must be a valid non-negative number" },
+            { status: 400 }
+          );
+        }
+        data.price = Math.round(numericPrice * 100) / 100;
+      }
+
       const updatedVariant = await prisma.productvariant.update({
         where: { id: variantId },
-        data: {
-          isOutOfStock: outOfStock,
-          updatedAt: now,
-        },
+        data,
       });
 
       return NextResponse.json({
         success: true,
-        message: outOfStock
-          ? "Size/variant marked Out of Stock"
-          : "Size/variant marked In Stock",
+        message: hasPrice
+          ? "Rate updated successfully"
+          : outOfStock
+            ? "Size/variant marked Out of Stock"
+            : "Size/variant marked In Stock",
         data: updatedVariant,
       });
     }
@@ -462,28 +490,49 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    const productData: {
+      status?: product_status;
+      description?: string | null;
+      updatedAt: Date;
+    } = { updatedAt: now };
+
+    if (hasOutOfStock) {
+      productData.status = outOfStock
+        ? product_status.OUT_OF_STOCK
+        : product_status.ACTIVE;
+    }
+
+    if (hasDescription) {
+      if (body.description !== null && typeof body.description !== "string") {
+        return NextResponse.json(
+          { success: false, message: "Description must be text" },
+          { status: 400 }
+        );
+      }
+      productData.description = body.description
+        ? body.description.trim() || null
+        : null;
+    }
+
     const updatedProduct = await prisma.product.update({
       where: { id: productId },
-      data: {
-        status: outOfStock
-          ? product_status.OUT_OF_STOCK
-          : product_status.ACTIVE,
-        updatedAt: now,
-      },
+      data: productData,
     });
 
     return NextResponse.json({
       success: true,
-      message: outOfStock
-        ? "Product marked Out of Stock"
-        : "Product marked In Stock",
+      message: hasDescription
+        ? "Product description updated"
+        : outOfStock
+          ? "Product marked Out of Stock"
+          : "Product marked In Stock",
       data: updatedProduct,
     });
   } catch (error) {
     console.error("PATCH /api/admin/products error:", error);
 
     return NextResponse.json(
-      { success: false, message: "Failed to update stock status" },
+      { success: false, message: "Failed to update product" },
       { status: 500 }
     );
   }

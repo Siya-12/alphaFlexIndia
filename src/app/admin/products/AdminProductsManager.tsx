@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Loader2,
   Package,
+  Pencil,
   Plus,
   Trash2,
 } from "lucide-react";
@@ -110,6 +111,17 @@ export default function AdminProductsManager({
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+
+  // Edit description & rate states
+  const [editingDescProductId, setEditingDescProductId] = useState<
+    string | null
+  >(null);
+  const [draftDescription, setDraftDescription] = useState("");
+  const [editingPriceVariantId, setEditingPriceVariantId] = useState<
+    string | null
+  >(null);
+  const [draftPrice, setDraftPrice] = useState("");
+  const [savingEditKey, setSavingEditKey] = useState<string | null>(null);
 
   // Add Product modal state
   const [addOpen, setAddOpen] = useState(false);
@@ -314,6 +326,76 @@ export default function AdminProductsManager({
       );
     } finally {
       setTogglingKey(null);
+    }
+  }
+
+  async function handleSaveDescription(productId: string) {
+    try {
+      setSavingEditKey(`desc:${productId}`);
+      setError("");
+      setFeedback("");
+
+      const response = await fetch("/api/admin/products", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          productId,
+          description: draftDescription,
+        }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Failed to update description");
+      }
+
+      setEditingDescProductId(null);
+      setFeedback("Product description updated.");
+      await loadProducts(selectedBrand);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to update description"
+      );
+    } finally {
+      setSavingEditKey(null);
+    }
+  }
+
+  async function handleSaveRate(variantId: string) {
+    const parsedPrice = Number(draftPrice);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      setError("Please enter a valid non-negative rate.");
+      return;
+    }
+
+    try {
+      setSavingEditKey(`rate:${variantId}`);
+      setError("");
+      setFeedback("");
+
+      const response = await fetch("/api/admin/products", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          variantId,
+          price: parsedPrice,
+        }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Failed to update rate");
+      }
+
+      setEditingPriceVariantId(null);
+      setFeedback("Rate updated successfully.");
+      await loadProducts(selectedBrand);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update rate");
+    } finally {
+      setSavingEditKey(null);
     }
   }
 
@@ -656,7 +738,19 @@ export default function AdminProductsManager({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 sm:shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDescProductId(product.id);
+                          setDraftDescription(product.description ?? "");
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#0E1B4D]/15 bg-white px-4 py-2 text-xs font-semibold text-[#0E1B4D] transition hover:bg-[#F7F8FA]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit Description
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => handleToggleProductStock(product)}
@@ -675,6 +769,48 @@ export default function AdminProductsManager({
                       </button>
                     </div>
                   </div>
+
+                  {/* PRODUCT DESCRIPTION (VIEW / INLINE EDIT) */}
+                  {editingDescProductId === product.id ? (
+                    <div className="border-t border-[#0E1B4D]/10 bg-[#F7F8FA]/40 px-5 py-4">
+                      <label className="mb-1.5 block text-xs font-semibold text-[#0E1B4D]">
+                        Product Description
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={draftDescription}
+                        onChange={(e) => setDraftDescription(e.target.value)}
+                        placeholder="Enter product description..."
+                        className={inputClass}
+                      />
+                      <div className="mt-3 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveDescription(product.id)}
+                          disabled={savingEditKey === `desc:${product.id}`}
+                          className="rounded-full bg-[#0E1B4D] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#3D3FA1] disabled:opacity-50"
+                        >
+                          {savingEditKey === `desc:${product.id}`
+                            ? "Saving..."
+                            : "Save Description"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingDescProductId(null)}
+                          className="rounded-full border border-[#0E1B4D]/15 px-4 py-1.5 text-xs font-semibold text-[#0E1B4D] hover:bg-white"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : product.description ? (
+                    <div className="border-t border-[#0E1B4D]/5 px-5 py-2.5 text-xs text-[#6B7280]">
+                      <span className="font-semibold text-[#0E1B4D]">
+                        Description:
+                      </span>{" "}
+                      {product.description}
+                    </div>
+                  ) : null}
 
                   {/* EXPANDED VARIANTS / SIZES TABLE */}
                   {isExpanded && product.productvariant.length > 0 && (
@@ -729,7 +865,65 @@ export default function AdminProductsManager({
                                   {variant.sku}
                                 </td>
                                 <td className="py-3 px-4 font-medium text-[#0E1B4D]">
-                                  ₹{Number(variant.price).toFixed(2)}
+                                  {editingPriceVariantId === variant.id ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={draftPrice}
+                                        onChange={(e) =>
+                                          setDraftPrice(e.target.value)
+                                        }
+                                        aria-label={`Rate for ${variant.name}`}
+                                        className="w-24 rounded-lg border border-[#3D3FA1] px-2 py-1 text-xs text-[#0E1B4D] outline-none"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleSaveRate(variant.id)
+                                        }
+                                        disabled={
+                                          savingEditKey ===
+                                          `rate:${variant.id}`
+                                        }
+                                        className="rounded-full bg-[#0E1B4D] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3D3FA1] disabled:opacity-50"
+                                      >
+                                        {savingEditKey ===
+                                        `rate:${variant.id}`
+                                          ? "..."
+                                          : "Save"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingPriceVariantId(null)
+                                        }
+                                        className="rounded-full border border-[#0E1B4D]/15 px-2.5 py-1 text-[11px] font-semibold text-[#6B7280] hover:bg-[#F7F8FA]"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="inline-flex items-center gap-2">
+                                      <span>
+                                        ₹{Number(variant.price).toFixed(2)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingPriceVariantId(variant.id);
+                                          setDraftPrice(
+                                            String(Number(variant.price))
+                                          );
+                                        }}
+                                        aria-label={`Edit rate for ${variant.name}`}
+                                        className="rounded-md p-1 text-[#6B7280] hover:bg-[#F7F8FA] hover:text-[#3D3FA1]"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="py-3 px-4">
                                   <span

@@ -39,6 +39,7 @@ type Product = {
   id: string;
   name: string;
   slug: string;
+  description?: string | null;
   status?: string;
   productimage?: { url: string }[];
   productvariant?: ProductVariant[];
@@ -187,9 +188,27 @@ export default function ValmoProductPage() {
     };
   }, []);
 
+  const livePacks = useMemo(() => {
+    const variants = dbProducts.flatMap((p) => p.productvariant ?? []);
+    if (variants.length === 0) {
+      return PACKS;
+    }
+
+    return PACKS.map((pack) => {
+      const match = findVariant(variants, pack);
+      if (!match) {
+        return pack;
+      }
+
+      const preGst =
+        Math.round((Number(match.price) / (1 + GST_RATE)) * 100) / 100;
+      return { ...pack, price: preGst };
+    });
+  }, [dbProducts]);
+
   const selectedPack = useMemo(
-    () => PACKS.find((pack) => pack.id === packId) ?? PACKS[0],
-    [packId]
+    () => livePacks.find((pack) => pack.id === packId) ?? livePacks[0],
+    [livePacks, packId]
   );
 
   const matchedDbEntry = useMemo(() => {
@@ -210,8 +229,8 @@ export default function ValmoProductPage() {
     Boolean(matchedDbEntry?.variant.isOutOfStock);
 
   const groupPacks = useMemo(
-    () => PACKS.filter((pack) => pack.group === group),
-    [group]
+    () => livePacks.filter((pack) => pack.group === group),
+    [livePacks, group]
   );
 
   const subtotal = selectedPack.price * quantity;
@@ -472,6 +491,12 @@ export default function ValmoProductPage() {
             <h1 className="text-3xl lg:text-4xl font-semibold text-[#111] leading-tight">
               Poly Branded Courier Bags
             </h1>
+
+            {dbProducts[0]?.description && (
+              <p className="mt-3 text-base text-gray-600 leading-relaxed">
+                {dbProducts[0].description}
+              </p>
+            )}
 
             {/* ================= TYPE ================= */}
 
@@ -746,7 +771,7 @@ export default function ValmoProductPage() {
                 </tr>
               </thead>
               <tbody>
-                {PACKS.filter((pack) => pack.group === "small").map((pack) => (
+                {livePacks.filter((pack) => pack.group === "small").map((pack) => (
                   <tr key={pack.id} className="border-b border-gray-200">
                     <td className="py-3 px-4 text-center">{pack.includes}</td>
                     <td className="py-3 px-4 text-right">{pack.price.toFixed(2)}</td>
@@ -771,7 +796,7 @@ export default function ValmoProductPage() {
                 </tr>
               </thead>
               <tbody>
-                {PACKS.filter((pack) => pack.group === "large").map((pack) => (
+                {livePacks.filter((pack) => pack.group === "large").map((pack) => (
                   <tr key={pack.id} className="border-b border-gray-200">
                     <td className="py-3 px-4 text-center">{pack.includes}</td>
                     <td className="py-3 px-4 text-right">{pack.price.toFixed(2)}</td>
@@ -797,7 +822,7 @@ export default function ValmoProductPage() {
                 </tr>
               </thead>
               <tbody>
-                {PACKS.filter((pack) => pack.group === "combo").map((pack) => (
+                {livePacks.filter((pack) => pack.group === "combo").map((pack) => (
                   <tr key={pack.id} className="border-b border-gray-200">
                     <td className="py-3 px-4">{pack.combo === 1 ? "Combo 1" : "Combo 2"}</td>
                     <td className="py-3 px-4">{pack.includes}</td>

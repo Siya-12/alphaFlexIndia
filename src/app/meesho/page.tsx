@@ -559,7 +559,7 @@
 
 //               <tbody>
 
-//                 {sizeOptions.map((item, index) => (
+//                 {liveSizeOptions.map((item, index) => (
 
 //                   <tr
 //                     key={item.size}
@@ -630,6 +630,7 @@ type Product = {
   id: string;
   name: string;
   slug: string;
+  description?: string | null;
   status?: string;
   productimage?: { url: string }[];
   productvariant?: ProductVariant[];
@@ -735,12 +736,35 @@ const router = useRouter();
     dbProduct?.status === "OUT_OF_STOCK" ||
     Boolean(selectedVariantFromDb?.isOutOfStock);
 
+  const liveSizeOptions = useMemo(() => {
+    if (!dbProduct?.productvariant?.length) {
+      return sizeOptions;
+    }
+
+    return sizeOptions.map((item) => {
+      const normalized = item.size.trim().replace(/×/g, "X").toLowerCase();
+      const match = dbProduct.productvariant?.find(
+        (v) => v.size?.trim().replace(/×/g, "X").toLowerCase() === normalized
+      );
+
+      if (!match) {
+        return item;
+      }
+
+      const total = Number(match.price);
+      const price = Math.round((total / 1.18) * 100) / 100;
+      const gst = Math.round((total - price) * 100) / 100;
+
+      return { ...item, price, gst, total };
+    });
+  }, [dbProduct]);
+
   const selectedSizeData = useMemo(() => {
     return (
-      sizeOptions.find((item) => item.size === selectedSize) ??
-      sizeOptions[0]
+      liveSizeOptions.find((item) => item.size === selectedSize) ??
+      liveSizeOptions[0]
     );
-  }, [selectedSize]);
+  }, [liveSizeOptions, selectedSize]);
 
   // Price, GST and Total are taken directly from the pricing table
   const pricePerPiece = selectedSizeData.price;
@@ -902,6 +926,12 @@ const router = useRouter();
             <h1 className="text-3xl lg:text-4xl font-semibold text-[#111] leading-tight">
   Meesho Poly Transparent without POD (52 microns)
 </h1>
+
+            {dbProduct?.description && (
+              <p className="mt-3 text-base text-gray-600 leading-relaxed">
+                {dbProduct.description}
+              </p>
+            )}
 
             {isCurrentOutOfStock && (
               <p className="mt-3 text-base font-bold text-red-600" role="status">
@@ -1245,7 +1275,7 @@ const router = useRouter();
 
               <tbody>
 
-                {sizeOptions.map((item, index) => (
+                {liveSizeOptions.map((item, index) => (
 
                   <tr
                     key={item.size}

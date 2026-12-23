@@ -739,7 +739,7 @@
 //                       </td>
 //                     </tr>
 
-//                     {PACKS.filter((pack) => pack.group === key).map(
+//                     {livePacks.filter((pack) => pack.group === key).map(
 //                       (pack, index) => {
 //                         const packGst = pack.price * GST_RATE;
 //                         const packTotal = pack.price + packGst;
@@ -868,6 +868,7 @@ type Product = {
   id: string;
   name: string;
   slug: string;
+  description?: string | null;
   status?: string;
   productimage?: { url: string }[];
   productvariant?: ProductVariant[];
@@ -1020,9 +1021,27 @@ export default function ValmoProductPage() {
     };
   }, []);
 
+  const livePacks = useMemo(() => {
+    const variants = dbProduct?.productvariant ?? [];
+    if (variants.length === 0) {
+      return PACKS;
+    }
+
+    return PACKS.map((pack) => {
+      const match = findVariant(variants, pack);
+      if (!match) {
+        return pack;
+      }
+
+      const preGst =
+        Math.round((Number(match.price) / (1 + GST_RATE)) * 100) / 100;
+      return { ...pack, price: preGst };
+    });
+  }, [dbProduct]);
+
   const selectedPack = useMemo(
-    () => PACKS.find((pack) => pack.id === packId) ?? PACKS[0],
-    [packId]
+    () => livePacks.find((pack) => pack.id === packId) ?? livePacks[0],
+    [livePacks, packId]
   );
 
   const selectedVariantFromDb = useMemo(() => {
@@ -1036,8 +1055,8 @@ export default function ValmoProductPage() {
     Boolean(selectedVariantFromDb?.isOutOfStock);
 
   const groupPacks = useMemo(
-    () => PACKS.filter((pack) => pack.group === group),
-    [group]
+    () => livePacks.filter((pack) => pack.group === group),
+    [livePacks, group]
   );
 
   const subtotal = selectedPack.price * quantity;
@@ -1299,6 +1318,12 @@ export default function ValmoProductPage() {
             <h1 className="text-3xl lg:text-4xl font-semibold text-[#111] leading-tight">
               Valmo Branded Courier Bags
             </h1>
+
+            {dbProduct?.description && (
+              <p className="mt-3 text-base text-gray-600 leading-relaxed">
+                {dbProduct.description}
+              </p>
+            )}
 
             {/* ================= TYPE ================= */}
 
@@ -1624,7 +1649,7 @@ export default function ValmoProductPage() {
                       </td>
                     </tr>
 
-                    {PACKS.filter((pack) => pack.group === key).map(
+                    {livePacks.filter((pack) => pack.group === key).map(
                       (pack, index) => {
                         const packGst = pack.price * GST_RATE;
                         const packTotal = pack.price + packGst;
