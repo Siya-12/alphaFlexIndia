@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { product_brand } from "@/generated/prisma/enums";
 import { requireAdmin } from "@/lib/auth/admin";
+import { getCurrentUserBrandAccess } from "@/lib/auth/brand-access";
 
 type ProductImageInput = {
   url: string;
@@ -44,13 +45,33 @@ export async function GET(request: NextRequest) {
     const brand =
       brandUpper && validBrands.has(brandUpper) ? brandUpper : undefined;
 
+    const { allowedBrands } = await getCurrentUserBrandAccess();
+
+    if (brand && !allowedBrands.includes(brand)) {
+      return NextResponse.json(
+        {
+          success: true,
+          count: 0,
+          data: [],
+        },
+        { status: 200 }
+      );
+    }
+
     let products = await prisma.product.findMany({
       where: {
         deletedAt: null,
         status: {
           in: ["ACTIVE", "OUT_OF_STOCK"],
         },
-        ...(brand ? { brand } : {}),
+        ...(brand
+          ? { brand }
+          : {
+              OR: [
+                { brand: { in: allowedBrands } },
+                { brand: null },
+              ],
+            }),
         ...(categorySlug
           ? {
               category: {

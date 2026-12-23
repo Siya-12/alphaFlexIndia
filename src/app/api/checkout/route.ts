@@ -222,6 +222,10 @@ import { prisma } from "@/lib/prisma";
 import { auth } from "@/auth";
 import { razorpay } from "@/lib/razorpay";
 import { STORE_OUT_OF_STOCK } from "@/lib/store-config";
+import {
+  NOT_ELIGIBLE_MESSAGE,
+  getCurrentUserBrandAccess,
+} from "@/lib/auth/brand-access";
 
 export async function POST(request: Request) {
   try {
@@ -281,7 +285,7 @@ export async function POST(request: Request) {
           include: {
             productvariant: {
               include: {
-                product: { select: { id: true, name: true, status: true, deletedAt: true } },
+                product: { select: { id: true, name: true, brand: true, status: true, deletedAt: true } },
                 inventory: true,
               },
             },
@@ -297,9 +301,21 @@ export async function POST(request: Request) {
       );
     }
 
-    // Re-validate stock server-side, never trust client totals
+    const { allowedBrands } = await getCurrentUserBrandAccess();
+
+    // Re-validate stock and brand eligibility server-side, never trust client totals
     for (const item of cart.cartitem) {
       const variant = item.productvariant;
+
+      if (
+        variant.product.brand &&
+        !allowedBrands.includes(variant.product.brand)
+      ) {
+        return NextResponse.json(
+          { success: false, message: NOT_ELIGIBLE_MESSAGE },
+          { status: 403 }
+        );
+      }
 
       if (
         variant.deletedAt ||

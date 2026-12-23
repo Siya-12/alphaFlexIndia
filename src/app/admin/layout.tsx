@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { getAdminUser } from "@/lib/auth/admin";
@@ -31,5 +32,25 @@ export default async function AdminLayout({
     );
   }
 
-  return <>{children}</>;
+  return (
+    <div className="bg-[#F7F8FA]">
+      <div className="border-b border-[#0E1B4D]/10 bg-white">
+        <div className="mx-auto flex max-w-6xl items-center gap-6 px-4 sm:px-6 h-12 text-sm font-semibold">
+          <Link
+            href="/admin/products"
+            className="text-[#0E1B4D] hover:text-[#3D3FA1] transition-colors"
+          >
+            Product Management
+          </Link>
+          <Link
+            href="/admin/user-access"
+            className="text-[#0E1B4D] hover:text-[#3D3FA1] transition-colors"
+          >
+            User Access
+          </Link>
+        </div>
+      </div>
+      {children}
+    </div>
+  );
 }

@@ -603,6 +603,11 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/auth";
 import { STORE_OUT_OF_STOCK } from "@/lib/store-config";
+import {
+  NOT_ELIGIBLE_MESSAGE,
+  getCurrentUserBrandAccess,
+  isCurrentUserEligibleForBrand,
+} from "@/lib/auth/brand-access";
 
 
 //get function ------------->view  cart
@@ -643,6 +648,8 @@ export async function GET() {
                     id: true,
                     name: true,
                     slug: true,
+                    brand: true,
+                    deletedAt: true,
                     productimage: {
                       orderBy: {
                         sortOrder: "asc",
@@ -685,8 +692,20 @@ export async function GET() {
       );
     }
 
-    // 4. Calculate totals
-    const items = cart.cartitem.map((item) => {
+    // 4. Filter out restricted/deleted items and calculate totals
+    const { allowedBrands } = await getCurrentUserBrandAccess();
+    const visibleCartItems = cart.cartitem.filter((item) => {
+      const product = item.productvariant.product;
+      if (product.deletedAt || item.productvariant.deletedAt) {
+        return false;
+      }
+      if (product.brand && !allowedBrands.includes(product.brand)) {
+        return false;
+      }
+      return true;
+    });
+
+    const items = visibleCartItems.map((item) => {
       const variant = item.productvariant;
 
       const price = Number(variant.price);
@@ -828,6 +847,7 @@ export async function POST(request: Request) {
         inventory: true,
         product: {
           select: {
+            brand: true,
             status: true,
             deletedAt: true,
           },
@@ -842,6 +862,16 @@ export async function POST(request: Request) {
           message: "Product variant not found",
         },
         { status: 404 }
+      );
+    }
+
+    if (!(await isCurrentUserEligibleForBrand(variant.product.brand))) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: NOT_ELIGIBLE_MESSAGE,
+        },
+        { status: 403 }
       );
     }
 
@@ -1169,6 +1199,7 @@ export async function PATCH(request: Request) {
             inventory: true,
             product: {
               select: {
+                brand: true,
                 status: true,
                 deletedAt: true,
               },
@@ -1189,6 +1220,20 @@ export async function PATCH(request: Request) {
           message: "Cart item not found",
         },
         { status: 404 }
+      );
+    }
+
+    if (
+      !(await isCurrentUserEligibleForBrand(
+        cartItem.productvariant.product.brand
+      ))
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: NOT_ELIGIBLE_MESSAGE,
+        },
+        { status: 403 }
       );
     }
 

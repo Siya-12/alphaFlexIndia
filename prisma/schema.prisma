@@ -339,3 +339,17 @@ enum product_brand {
   VALMO
   PLAIN_POLY
 }
+
+model brandaccess {
+  id             String        @id
+  brand          product_brand
+  externalUserId String?
+  email          String
+  contact        String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@unique([brand, email], map: "BrandAccess_brand_email_key")
+  @@index([brand], map: "BrandAccess_brand_idx")
+  @@index([email], map: "BrandAccess_email_idx")
+}
