@@ -107,14 +107,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const deduped = new Map<
-      string,
-      {
-        externalUserId: string | null;
-        email: string;
-        contact: string | null;
-      }
-    >();
+    const cleanEntries: {
+      externalUserId: string | null;
+      email: string;
+      contact: string | null;
+    }[] = [];
 
     for (const row of rawEntries) {
       const rawEmail = typeof row?.email === "string" ? row.email : "";
@@ -130,77 +127,51 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      if (!deduped.has(email)) {
-        deduped.set(email, {
-          externalUserId:
-            typeof row?.externalUserId === "string" && row.externalUserId.trim()
-              ? row.externalUserId.trim()
-              : null,
-          email,
-          contact:
-            typeof row?.contact === "string" && row.contact.trim()
-              ? row.contact.trim()
-              : null,
-        });
-      }
+      cleanEntries.push({
+        externalUserId:
+          typeof row?.externalUserId === "string" && row.externalUserId.trim()
+            ? row.externalUserId.trim()
+            : null,
+        email,
+        contact:
+          typeof row?.contact === "string" && row.contact.trim()
+            ? row.contact.trim()
+            : null,
+      });
     }
 
-    const cleanEntries = Array.from(deduped.values());
     const now = new Date();
+    const BATCH_SIZE = 1000;
 
-    const result = await prisma.$transaction(async (tx) => {
-      if (mode === "replace") {
-        await tx.brandaccess.deleteMany({
-          where: { brand },
-        });
+    const result = await prisma.$transaction(
+      async (tx) => {
+        if (mode === "replace") {
+          await tx.brandaccess.deleteMany({
+            where: { brand },
+          });
+        }
 
-        await tx.brandaccess.createMany({
-          data: cleanEntries.map((entry) => ({
-            id: crypto.randomUUID(),
-            brand,
-            externalUserId: entry.externalUserId,
-            email: entry.email,
-            contact: entry.contact,
-            updatedAt: now,
-          })),
-        });
+        for (let i = 0; i < cleanEntries.length; i += BATCH_SIZE) {
+          const chunk = cleanEntries.slice(i, i + BATCH_SIZE);
+          await tx.brandaccess.createMany({
+            data: chunk.map((entry) => ({
+              id: crypto.randomUUID(),
+              brand,
+              externalUserId: entry.externalUserId,
+              email: entry.email,
+              contact: entry.contact,
+              updatedAt: now,
+            })),
+          });
+        }
 
         return {
           addedCount: cleanEntries.length,
           skippedDuplicates: 0,
         };
-      }
-
-      // mode === "add": insert new emails and skip duplicates already on this brand's list
-      const existingRows = await tx.brandaccess.findMany({
-        where: {
-          brand,
-          email: { in: cleanEntries.map((e) => e.email) },
-        },
-        select: { email: true },
-      });
-
-      const existingSet = new Set(existingRows.map((r) => r.email));
-      const toInsert = cleanEntries.filter((e) => !existingSet.has(e.email));
-
-      if (toInsert.length > 0) {
-        await tx.brandaccess.createMany({
-          data: toInsert.map((entry) => ({
-            id: crypto.randomUUID(),
-            brand,
-            externalUserId: entry.externalUserId,
-            email: entry.email,
-            contact: entry.contact,
-            updatedAt: now,
-          })),
-        });
-      }
-
-      return {
-        addedCount: toInsert.length,
-        skippedDuplicates: cleanEntries.length - toInsert.length,
-      };
-    });
+      },
+      { timeout: 60000 }
+    );
 
     return NextResponse.json({
       success: true,
@@ -232,6 +203,55 @@ export async function DELETE(request: NextRequest) {
     }
 
     const body = await request.json();
+
+    if (body?.removeAll === true) {
+      const brand = parseRestrictedBrand(body?.brand);
+      if (!brand) {
+        return NextResponse.json(
+          { success: false, message: "Valid brand is required (MEESHO or VALMO)." },
+          { status: 400 }
+        );
+      }
+
+      const deleted = await prisma.brandaccess.deleteMany({
+        where: { brand },
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: `Removed all ${deleted.count} user(s) from ${brand} access list.`,
+      });
+    }
+
+    if (Array.isArray(body?.ids)) {
+      const ids = body.ids
+        .filter((item: unknown): item is string => typeof item === "string")
+        .map((item: string) => item.trim())
+        .filter(Boolean);
+
+      if (ids.length === 0) {
+        return NextResponse.json(
+          { success: false, message: "At least one entry id is required." },
+          { status: 400 }
+        );
+      }
+
+      let deletedCount = 0;
+      const BATCH_SIZE = 1000;
+      for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+        const chunk = ids.slice(i, i + BATCH_SIZE);
+        const res = await prisma.brandaccess.deleteMany({
+          where: { id: { in: chunk } },
+        });
+        deletedCount += res.count;
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: `Removed ${deletedCount} selected user(s) from brand access list.`,
+      });
+    }
+
     const id = typeof body?.id === "string" ? body.id.trim() : "";
 
     if (!id) {

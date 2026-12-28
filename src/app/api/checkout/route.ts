@@ -303,19 +303,22 @@ export async function POST(request: Request) {
 
     const { allowedBrands } = await getCurrentUserBrandAccess();
 
-    // Re-validate stock and brand eligibility server-side, never trust client totals
-    for (const item of cart.cartitem) {
-      const variant = item.productvariant;
+    const eligibleItems = cart.cartitem.filter(
+      (item) =>
+        !item.productvariant.product.brand ||
+        allowedBrands.includes(item.productvariant.product.brand)
+    );
 
-      if (
-        variant.product.brand &&
-        !allowedBrands.includes(variant.product.brand)
-      ) {
-        return NextResponse.json(
-          { success: false, message: NOT_ELIGIBLE_MESSAGE },
-          { status: 403 }
-        );
-      }
+    if (eligibleItems.length === 0) {
+      return NextResponse.json(
+        { success: false, message: NOT_ELIGIBLE_MESSAGE },
+        { status: 403 }
+      );
+    }
+
+    // Re-validate stock server-side for eligible items, never trust client totals
+    for (const item of eligibleItems) {
+      const variant = item.productvariant;
 
       if (
         variant.deletedAt ||
@@ -351,7 +354,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const subtotal = cart.cartitem.reduce(
+    const subtotal = eligibleItems.reduce(
       (sum, item) => sum + Number(item.productvariant.price) * item.quantity,
       0
     );
@@ -403,7 +406,7 @@ export async function POST(request: Request) {
       });
 
       await tx.orderitem.createMany({
-        data: cart.cartitem.map((item) => ({
+        data: eligibleItems.map((item) => ({
           id: crypto.randomUUID(),
           orderId: order.id,
           variantId: item.variantId,

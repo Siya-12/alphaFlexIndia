@@ -111,7 +111,10 @@ export async function POST(request: Request) {
         );
       }
 
-      if (!isGoogleOAuthPlaceholder(existingUser.password)) {
+      if (
+        !isGoogleOAuthPlaceholder(existingUser.password) &&
+        otpRecord.purpose !== "SET_PASSWORD"
+      ) {
         return NextResponse.json(
           {
             success: false,

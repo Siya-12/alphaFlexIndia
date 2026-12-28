@@ -349,7 +349,7 @@ model brandaccess {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  @@unique([brand, email], map: "BrandAccess_brand_email_key")
+  @@index([brand, email], map: "BrandAccess_brand_email_idx")
   @@index([brand], map: "BrandAccess_brand_idx")
   @@index([email], map: "BrandAccess_email_idx")
 }

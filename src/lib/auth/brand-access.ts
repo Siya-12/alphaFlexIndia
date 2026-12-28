@@ -10,10 +10,16 @@ export const RESTRICTED_BRANDS: product_brand[] = [
 ];
 
 /**
- * Normalize an email for matching: remove spaces and lowercase.
+ * Normalize an email for matching: remove spaces, lowercase, and auto-rectify
+ * common Gmail typos (missing dot before "com" or missing ".com").
  */
 export function normalizeAccessEmail(email: string): string {
-  return email.replace(/\s+/g, "").toLowerCase();
+  let clean = email.replace(/\s+/g, "").toLowerCase();
+  clean = clean.replace(/@gmail,?com$/i, "@gmail.com");
+  clean = clean.replace(/@gmail\.?$/i, "@gmail.com");
+  clean = clean.replace(/@googlemail,?com$/i, "@googlemail.com");
+  clean = clean.replace(/@googlemail\.?$/i, "@googlemail.com");
+  return clean;
 }
 
 export function isValidAccessEmail(email: string): boolean {
@@ -48,6 +54,7 @@ export async function getCurrentUserBrandAccess(): Promise<{
     select: {
       id: true,
       email: true,
+      role: true,
       isActive: true,
     },
   });
@@ -62,6 +69,15 @@ export async function getCurrentUserBrandAccess(): Promise<{
   }
 
   const normalizedEmail = normalizeAccessEmail(dbUser.email);
+
+  if (dbUser.role === "ADMIN") {
+    return {
+      isAuthenticated: true,
+      userId: dbUser.id,
+      email: normalizedEmail,
+      allowedBrands: [product_brand.PLAIN_POLY, ...RESTRICTED_BRANDS],
+    };
+  }
 
   const entries = await prisma.brandaccess.findMany({
     where: {

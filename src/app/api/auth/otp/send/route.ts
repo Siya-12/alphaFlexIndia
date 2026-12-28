@@ -24,6 +24,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     const rawEmail = typeof body?.email === "string" ? body.email : "";
     const email = normalizeEmail(rawEmail);
+    const isReset = body?.mode === "reset";
 
     if (!email || !isGmailAddress(email)) {
       return NextResponse.json(
@@ -54,8 +55,22 @@ export async function POST(request: Request) {
       );
     }
 
-    // Existing account with a real password -> normal login (no OTP)
-    if (existingUser && !isGoogleOAuthPlaceholder(existingUser.password)) {
+    if (isReset && !existingUser) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "No account found with this email.",
+        },
+        { status: 404 }
+      );
+    }
+
+    // Existing account with a real password -> normal login (unless resetting password)
+    if (
+      !isReset &&
+      existingUser &&
+      !isGoogleOAuthPlaceholder(existingUser.password)
+    ) {
       return NextResponse.json(
         {
           success: true,

@@ -46,24 +46,123 @@ const inputClass =
   "w-full rounded-xl border border-[#0E1B4D]/15 bg-white px-4 py-2.5 text-sm text-[#0E1B4D] placeholder:text-[#97A0AC] outline-none transition focus:border-[#3D3FA1] focus:ring-2 focus:ring-[#3D3FA1]/15";
 
 function normalizeEmail(value: string) {
-  return value.replace(/\s+/g, "").toLowerCase();
+  let clean = value.replace(/\s+/g, "").toLowerCase();
+  clean = clean.replace(/@gmail,?com$/i, "@gmail.com");
+  clean = clean.replace(/@gmail\.?$/i, "@gmail.com");
+  clean = clean.replace(/@googlemail,?com$/i, "@googlemail.com");
+  clean = clean.replace(/@googlemail\.?$/i, "@googlemail.com");
+  return clean;
 }
 
 function isValidEmail(value: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeEmail(value));
 }
 
-function pickColumnValue(
-  row: Record<string, unknown>,
-  candidates: string[]
-): string {
-  for (const [key, val] of Object.entries(row)) {
-    const cleanKey = key.trim().toLowerCase().replace(/[\s_-]+/g, "");
-    if (candidates.includes(cleanKey)) {
-      return val == null ? "" : String(val).trim();
+function normalizeHeader(value: unknown) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+}
+
+function findColumnIndex(
+  headers: string[],
+  exactCandidates: string[],
+  partialKeywords: string[]
+): number {
+  for (let i = 0; i < headers.length; i++) {
+    if (exactCandidates.includes(headers[i])) return i;
+  }
+  for (let i = 0; i < headers.length; i++) {
+    if (
+      headers[i] &&
+      partialKeywords.some((kw) => headers[i].includes(kw))
+    ) {
+      return i;
     }
   }
-  return "";
+  return -1;
+}
+
+function extractSheetRows(sheet: XLSX.WorkSheet) {
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
+    defval: "",
+  });
+
+  // Find header row among the first 15 rows
+  let headerRowIdx = -1;
+  let emailColIdx = -1;
+  let userIdColIdx = -1;
+  let contactColIdx = -1;
+
+  const scanLimit = Math.min(matrix.length, 15);
+  for (let r = 0; r < scanLimit; r++) {
+    const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    const headers = row.map(normalizeHeader);
+    const eIdx = findColumnIndex(
+      headers,
+      ["email", "emailid", "emailaddress", "mail", "mailid"],
+      ["email", "mail"]
+    );
+    if (eIdx !== -1) {
+      headerRowIdx = r;
+      emailColIdx = eIdx;
+      userIdColIdx = findColumnIndex(
+        headers,
+        ["userid", "id", "dcid", "dccode", "empid", "partnerid"],
+        ["userid", "dcid", "dccode"]
+      );
+      contactColIdx = findColumnIndex(
+        headers,
+        [
+          "contact",
+          "phone",
+          "mobile",
+          "phonenumber",
+          "contactno",
+          "mobileno",
+          "contactnumber",
+          "mobilenumber",
+        ],
+        ["contact", "phone", "mobile"]
+      );
+      break;
+    }
+  }
+
+  // Fallback: if no email header was found, detect whichever column holds valid emails
+  let startRowIdx = headerRowIdx + 1;
+  if (emailColIdx === -1) {
+    const colHits = new Map<number, number>();
+    const sampleLimit = Math.min(matrix.length, 25);
+    for (let r = 0; r < sampleLimit; r++) {
+      const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+      for (let c = 0; c < row.length; c++) {
+        const val = String(row[c] ?? "").trim();
+        if (val && isValidEmail(val)) {
+          colHits.set(c, (colHits.get(c) ?? 0) + 1);
+        }
+      }
+    }
+    let bestCol = -1;
+    let bestCount = 0;
+    for (const [col, count] of colHits.entries()) {
+      if (count > bestCount) {
+        bestCol = col;
+        bestCount = count;
+      }
+    }
+    if (bestCol !== -1) {
+      emailColIdx = bestCol;
+      const firstRowVal = String(matrix[0]?.[bestCol] ?? "").trim();
+      startRowIdx = isValidEmail(firstRowVal) ? 0 : 1;
+    } else {
+      startRowIdx = 1;
+    }
+  }
+
+  return { matrix, startRowIdx, emailColIdx, userIdColIdx, contactColIdx };
 }
 
 export default function UserAccessManager() {
@@ -84,6 +183,10 @@ export default function UserAccessManager() {
   const [uploadMode, setUploadMode] = useState<"add" | "replace">("add");
   const [savingUpload, setSavingUpload] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkRemoving, setBulkRemoving] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [currentPage, setCurrentPage] = useState(1);
 
   const loadEntries = useCallback(async (brand: BrandKey) => {
     if (brand === "PLAIN_POLY") {
@@ -173,45 +276,63 @@ export default function UserAccessManager() {
 
       const buffer = await file.arrayBuffer();
       const workbook = XLSX.read(buffer, { type: "array" });
-      const firstSheetName = workbook.SheetNames[0];
 
-      if (!firstSheetName) {
+      if (workbook.SheetNames.length === 0) {
         throw new Error("The uploaded Excel file has no sheets.");
       }
 
-      const sheet = workbook.Sheets[firstSheetName];
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-        defval: "",
-      });
+      // Pick the first sheet that has an email column (or fall back to sheet 0)
+      let chosen = extractSheetRows(workbook.Sheets[workbook.SheetNames[0]]);
+      if (chosen.emailColIdx === -1) {
+        for (let s = 1; s < workbook.SheetNames.length; s++) {
+          const candidate = extractSheetRows(
+            workbook.Sheets[workbook.SheetNames[s]]
+          );
+          if (candidate.emailColIdx !== -1) {
+            chosen = candidate;
+            break;
+          }
+        }
+      }
 
-      if (rawRows.length === 0) {
+      const { matrix, startRowIdx, emailColIdx, userIdColIdx, contactColIdx } =
+        chosen;
+
+      if (matrix.length <= startRowIdx) {
         throw new Error("The uploaded Excel sheet is empty.");
       }
 
       const existingEmailSet = new Set(
         entries.map((entry) => normalizeEmail(entry.email))
       );
-      const seenInFile = new Set<string>();
 
       const validRows: ParsedRow[] = [];
       const invalidRows: InvalidRow[] = [];
       const duplicateInFile: InvalidRow[] = [];
       const duplicateInDb: ParsedRow[] = [];
 
-      rawRows.forEach((raw, idx) => {
-        const rowNumber = idx + 2; // 1-indexed header + row
-        const externalUserId = pickColumnValue(raw, [
-          "userid",
-          "user_id",
-          "id",
-        ]);
-        const rawEmail = pickColumnValue(raw, ["email", "emailaddress", "mail"]);
-        const contact = pickColumnValue(raw, [
-          "contact",
-          "phone",
-          "mobile",
-          "phonenumber",
-        ]);
+      for (let r = startRowIdx; r < matrix.length; r++) {
+        const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+        const hasAnyValue = row.some(
+          (cell) => String(cell ?? "").trim() !== ""
+        );
+        if (!hasAnyValue) {
+          continue;
+        }
+
+        const rowNumber = r + 1;
+        const externalUserId =
+          userIdColIdx !== -1
+            ? String(row[userIdColIdx] ?? "").trim()
+            : "";
+        const rawEmail =
+          emailColIdx !== -1
+            ? String(row[emailColIdx] ?? "").trim()
+            : "";
+        const contact =
+          contactColIdx !== -1
+            ? String(row[contactColIdx] ?? "").trim()
+            : "";
         const cleanEmail = normalizeEmail(rawEmail);
 
         if (!cleanEmail || !isValidEmail(cleanEmail)) {
@@ -220,19 +341,8 @@ export default function UserAccessManager() {
             email: rawEmail || "(empty)",
             reason: rawEmail ? "Invalid email format" : "Missing email",
           });
-          return;
+          continue;
         }
-
-        if (seenInFile.has(cleanEmail)) {
-          duplicateInFile.push({
-            rowNumber,
-            email: cleanEmail,
-            reason: "Duplicate email in uploaded file",
-          });
-          return;
-        }
-
-        seenInFile.add(cleanEmail);
 
         const parsed: ParsedRow = {
           rowNumber,
@@ -246,7 +356,7 @@ export default function UserAccessManager() {
         if (existingEmailSet.has(cleanEmail)) {
           duplicateInDb.push(parsed);
         }
-      });
+      }
 
       setPreview({
         fileName: file.name,
@@ -373,11 +483,96 @@ export default function UserAccessManager() {
       }
 
       setFeedback("User removed from access list.");
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       await loadEntries(selectedBrand);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to remove user");
     } finally {
       setRemovingId(null);
+    }
+  }
+
+  async function handleRemoveSelected() {
+    if (selectedIds.size === 0 || bulkRemoving) return;
+
+    const count = selectedIds.size;
+    if (!window.confirm(`Remove ${count} selected user(s) from ${selectedBrand}?`)) {
+      return;
+    }
+
+    try {
+      setBulkRemoving(true);
+      setError("");
+      setFeedback("");
+
+      const response = await fetch("/api/admin/user-access", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: Array.from(selectedIds) }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Failed to remove selected users");
+      }
+
+      setSelectedIds(new Set());
+      setFeedback(result.message || "Selected users removed from access list.");
+      await loadEntries(selectedBrand);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to remove selected users"
+      );
+    } finally {
+      setBulkRemoving(false);
+    }
+  }
+
+  async function handleRemoveAll() {
+    if (entries.length === 0 || bulkRemoving || selectedBrand === "PLAIN_POLY") {
+      return;
+    }
+
+    if (
+      !window.confirm(
+        `Remove ALL ${entries.length.toLocaleString()} authorized user(s) from ${selectedBrand}? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setBulkRemoving(true);
+      setError("");
+      setFeedback("");
+
+      const response = await fetch("/api/admin/user-access", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ brand: selectedBrand, removeAll: true }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Failed to remove all users");
+      }
+
+      setSelectedIds(new Set());
+      setCurrentPage(1);
+      setFeedback(result.message || "All users removed from access list.");
+      await loadEntries(selectedBrand);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to remove all users"
+      );
+    } finally {
+      setBulkRemoving(false);
     }
   }
 
@@ -630,67 +825,90 @@ export default function UserAccessManager() {
                       Skipped rows (invalid or duplicate in file):
                     </p>
                     <ul className="max-h-32 overflow-y-auto space-y-0.5">
-                      {[...preview.invalidRows, ...preview.duplicateInFile].map(
-                        (item, idx) => (
+                      {[...preview.invalidRows, ...preview.duplicateInFile]
+                        .slice(0, 100)
+                        .map((item, idx) => (
                           <li key={idx}>
                             Row {item.rowNumber}: {item.email} — {item.reason}
                           </li>
-                        )
-                      )}
+                        ))}
                     </ul>
+                    {preview.invalidRows.length +
+                      preview.duplicateInFile.length >
+                      100 && (
+                      <p className="pt-1 font-medium">
+                        Showing first 100 of{" "}
+                        {preview.invalidRows.length +
+                          preview.duplicateInFile.length}{" "}
+                        skipped rows.
+                      </p>
+                    )}
                   </div>
                 )}
 
                 {/* VALID ROWS PREVIEW TABLE */}
-                {preview.validRows.length > 0 && (
-                  <div className="max-h-60 overflow-auto rounded-xl border border-[#0E1B4D]/10">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#F7F8FA] text-[#6B7280] uppercase">
-                        <tr>
-                          <th className="py-2.5 px-4">Row</th>
-                          <th className="py-2.5 px-4">User ID</th>
-                          <th className="py-2.5 px-4">Email</th>
-                          <th className="py-2.5 px-4">Contact</th>
-                          <th className="py-2.5 px-4">Note</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#0E1B4D]/5 bg-white">
-                        {preview.validRows.map((row) => {
-                          const alreadyExists = preview.duplicateInDb.some(
-                            (d) => d.email === row.email
-                          );
-                          return (
-                            <tr key={row.rowNumber}>
-                              <td className="py-2 px-4 text-[#6B7280]">
-                                {row.rowNumber}
-                              </td>
-                              <td className="py-2 px-4 text-[#0E1B4D]">
-                                {row.externalUserId || "—"}
-                              </td>
-                              <td className="py-2 px-4 font-medium text-[#0E1B4D]">
-                                {row.email}
-                              </td>
-                              <td className="py-2 px-4 text-[#0E1B4D]">
-                                {row.contact || "—"}
-                              </td>
-                              <td className="py-2 px-4">
-                                {alreadyExists ? (
-                                  <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                                    Already on list
-                                  </span>
-                                ) : (
-                                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                                    New
-                                  </span>
-                                )}
-                              </td>
+                {preview.validRows.length > 0 && (() => {
+                  const duplicateDbSet = new Set(
+                    preview.duplicateInDb.map((d) => d.email)
+                  );
+                  const visibleRows = preview.validRows.slice(0, 100);
+                  return (
+                    <div className="space-y-2">
+                      <div className="max-h-60 overflow-auto rounded-xl border border-[#0E1B4D]/10">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-[#F7F8FA] text-[#6B7280] uppercase">
+                            <tr>
+                              <th className="py-2.5 px-4">Row</th>
+                              <th className="py-2.5 px-4">User ID</th>
+                              <th className="py-2.5 px-4">Email</th>
+                              <th className="py-2.5 px-4">Contact</th>
+                              <th className="py-2.5 px-4">Note</th>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                          </thead>
+                          <tbody className="divide-y divide-[#0E1B4D]/5 bg-white">
+                            {visibleRows.map((row) => {
+                              const alreadyExists = duplicateDbSet.has(row.email);
+                              return (
+                                <tr key={row.rowNumber}>
+                                  <td className="py-2 px-4 text-[#6B7280]">
+                                    {row.rowNumber}
+                                  </td>
+                                  <td className="py-2 px-4 text-[#0E1B4D]">
+                                    {row.externalUserId || "—"}
+                                  </td>
+                                  <td className="py-2 px-4 font-medium text-[#0E1B4D]">
+                                    {row.email}
+                                  </td>
+                                  <td className="py-2 px-4 text-[#0E1B4D]">
+                                    {row.contact || "—"}
+                                  </td>
+                                  <td className="py-2 px-4">
+                                    {alreadyExists ? (
+                                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                        Already on list
+                                      </span>
+                                    ) : (
+                                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                        New
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      {preview.validRows.length > 100 && (
+                        <p className="text-xs text-[#6B7280]">
+                          Showing first 100 of{" "}
+                          {preview.validRows.length.toLocaleString()} valid rows.
+                          All valid rows will be saved when you confirm.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="flex justify-end gap-3">
                   <button
@@ -710,64 +928,237 @@ export default function UserAccessManager() {
             )}
 
             {/* CURRENT ACCESS LIST */}
-            <div className="overflow-hidden rounded-2xl border border-[#0E1B4D]/10 bg-white shadow-sm">
-              <div className="border-b border-[#0E1B4D]/10 px-6 py-4">
-                <h2 className="text-base font-bold text-[#0E1B4D]">
-                  Authorized Users (
-                  {BRAND_OPTIONS.find((b) => b.value === selectedBrand)?.label})
-                </h2>
-              </div>
+            {(() => {
+              const query = searchQuery.trim().toLowerCase();
+              const filteredEntries = query
+                ? entries.filter(
+                    (e) =>
+                      e.email.toLowerCase().includes(query) ||
+                      (e.externalUserId ?? "").toLowerCase().includes(query) ||
+                      (e.contact ?? "").toLowerCase().includes(query)
+                  )
+                : entries;
+              const PAGE_SIZE = 100;
+              const totalPages = Math.max(
+                1,
+                Math.ceil(filteredEntries.length / PAGE_SIZE)
+              );
+              const safePage = Math.min(currentPage, totalPages);
+              const pageEntries = filteredEntries.slice(
+                (safePage - 1) * PAGE_SIZE,
+                safePage * PAGE_SIZE
+              );
+              const allFilteredSelected =
+                filteredEntries.length > 0 &&
+                filteredEntries.every((e) => selectedIds.has(e.id));
 
-              {loading ? (
-                <div className="flex items-center justify-center py-12 text-sm text-[#6B7280]">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Loading access list...
-                </div>
-              ) : entries.length === 0 ? (
-                <div className="px-6 py-12 text-center text-sm text-[#6B7280]">
-                  No users added to this brand&apos;s access list yet.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="border-b border-[#0E1B4D]/10 bg-[#F7F8FA] text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
-                      <tr>
-                        <th className="py-3 px-5">User ID</th>
-                        <th className="py-3 px-5">Email</th>
-                        <th className="py-3 px-5">Contact</th>
-                        <th className="py-3 px-5 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#0E1B4D]/5">
-                      {entries.map((entry) => (
-                        <tr key={entry.id} className="hover:bg-[#F7F8FA]/60">
-                          <td className="py-3 px-5 text-[#6B7280]">
-                            {entry.externalUserId || "—"}
-                          </td>
-                          <td className="py-3 px-5 font-medium text-[#0E1B4D]">
-                            {entry.email}
-                          </td>
-                          <td className="py-3 px-5 text-[#6B7280]">
-                            {entry.contact || "—"}
-                          </td>
-                          <td className="py-3 px-5 text-right">
+              const toggleSelectAllFiltered = () => {
+                if (allFilteredSelected) {
+                  setSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    for (const e of filteredEntries) next.delete(e.id);
+                    return next;
+                  });
+                } else {
+                  setSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    for (const e of filteredEntries) next.add(e.id);
+                    return next;
+                  });
+                }
+              };
+
+              const toggleRow = (id: string) => {
+                setSelectedIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                });
+              };
+
+              return (
+                <div className="overflow-hidden rounded-2xl border border-[#0E1B4D]/10 bg-white shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#0E1B4D]/10 px-6 py-4">
+                    <div>
+                      <h2 className="text-base font-bold text-[#0E1B4D]">
+                        Authorized Users (
+                        {
+                          BRAND_OPTIONS.find((b) => b.value === selectedBrand)
+                            ?.label
+                        }
+                        ) · {entries.length.toLocaleString()}
+                      </h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {entries.length > 0 && (
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => {
+                            setSearchQuery(e.target.value);
+                            setCurrentPage(1);
+                          }}
+                          placeholder="Search email, ID, contact..."
+                          className="rounded-xl border border-[#0E1B4D]/15 bg-white px-3 py-1.5 text-xs text-[#0E1B4D] placeholder:text-[#97A0AC] outline-none focus:border-[#3D3FA1]"
+                        />
+                      )}
+
+                      {selectedIds.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveSelected}
+                          disabled={bulkRemoving}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {bulkRemoving
+                            ? "Removing..."
+                            : `Remove Selected (${selectedIds.size})`}
+                        </button>
+                      )}
+
+                      {entries.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveAll}
+                          disabled={bulkRemoving}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Remove All
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {loading ? (
+                    <div className="flex items-center justify-center py-12 text-sm text-[#6B7280]">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Loading access list...
+                    </div>
+                  ) : filteredEntries.length === 0 ? (
+                    <div className="px-6 py-12 text-center text-sm text-[#6B7280]">
+                      {entries.length === 0
+                        ? "No users added to this brand's access list yet."
+                        : "No matching users found."}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                          <thead className="border-b border-[#0E1B4D]/10 bg-[#F7F8FA] text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                            <tr>
+                              <th className="w-12 py-3 px-5">
+                                <input
+                                  type="checkbox"
+                                  checked={allFilteredSelected}
+                                  onChange={toggleSelectAllFiltered}
+                                  aria-label="Select all authorized users"
+                                  className="h-4 w-4 rounded border-[#0E1B4D]/25 accent-[#3D3FA1] cursor-pointer"
+                                />
+                              </th>
+                              <th className="py-3 px-5">User ID</th>
+                              <th className="py-3 px-5">Email</th>
+                              <th className="py-3 px-5">Contact</th>
+                              <th className="py-3 px-5 text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#0E1B4D]/5">
+                            {pageEntries.map((entry) => {
+                              const checked = selectedIds.has(entry.id);
+                              return (
+                                <tr
+                                  key={entry.id}
+                                  className={`hover:bg-[#F7F8FA]/60 ${
+                                    checked ? "bg-[#3D3FA1]/[0.04]" : ""
+                                  }`}
+                                >
+                                  <td className="py-3 px-5">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleRow(entry.id)}
+                                      aria-label={`Select ${entry.email}`}
+                                      className="h-4 w-4 rounded border-[#0E1B4D]/25 accent-[#3D3FA1] cursor-pointer"
+                                    />
+                                  </td>
+                                  <td className="py-3 px-5 text-[#6B7280]">
+                                    {entry.externalUserId || "—"}
+                                  </td>
+                                  <td className="py-3 px-5 font-medium text-[#0E1B4D]">
+                                    {entry.email}
+                                  </td>
+                                  <td className="py-3 px-5 text-[#6B7280]">
+                                    {entry.contact || "—"}
+                                  </td>
+                                  <td className="py-3 px-5 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemove(entry.id)}
+                                      disabled={
+                                        removingId === entry.id || bulkRemoving
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      {removingId === entry.id
+                                        ? "Removing..."
+                                        : "Remove"}
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {totalPages > 1 && (
+                        <div className="flex items-center justify-between border-t border-[#0E1B4D]/10 px-6 py-3 text-xs text-[#6B7280]">
+                          <span>
+                            Showing {(safePage - 1) * PAGE_SIZE + 1}–
+                            {Math.min(
+                              safePage * PAGE_SIZE,
+                              filteredEntries.length
+                            )}{" "}
+                            of {filteredEntries.length.toLocaleString()}
+                          </span>
+                          <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => handleRemove(entry.id)}
-                              disabled={removingId === entry.id}
-                              className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                              onClick={() =>
+                                setCurrentPage((p) => Math.max(1, p - 1))
+                              }
+                              disabled={safePage <= 1}
+                              className="rounded-lg border border-[#0E1B4D]/15 px-3 py-1 font-semibold text-[#0E1B4D] disabled:opacity-40"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              {removingId === entry.id ? "Removing..." : "Remove"}
+                              Previous
                             </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                            <span>
+                              Page {safePage} of {totalPages}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCurrentPage((p) =>
+                                  Math.min(totalPages, p + 1)
+                                )
+                              }
+                              disabled={safePage >= totalPages}
+                              className="rounded-lg border border-[#0E1B4D]/15 px-3 py-1 font-semibold text-[#0E1B4D] disabled:opacity-40"
+                            >
+                              Next
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
           </>
         )}
       </div>

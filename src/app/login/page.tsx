@@ -9,7 +9,7 @@ import {
   useEffect,
   useState,
 } from "react";
-import { signIn } from "next-auth/react";
+import { getSession, signIn, useSession } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AnimatePresence,
@@ -118,8 +118,19 @@ function Field({
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get("callbackUrl") || "/";
+  const rawCallbackUrl = searchParams.get("callbackUrl");
+  const callbackUrl = rawCallbackUrl || "/";
+  const { data: session, status: sessionStatus } = useSession();
   const reduce = useReducedMotion();
+
+  useEffect(() => {
+    if (sessionStatus !== "authenticated") return;
+    if (rawCallbackUrl && rawCallbackUrl !== "/") {
+      router.replace(rawCallbackUrl);
+      return;
+    }
+    router.replace(session?.user?.role === "ADMIN" ? "/admin" : "/");
+  }, [sessionStatus, session?.user?.role, rawCallbackUrl, router]);
 
   const [step, setStep] = useState<Step>("email");
   const [otpPurpose, setOtpPurpose] = useState<OtpPurpose>(null);
@@ -242,9 +253,15 @@ function LoginForm() {
       return;
     }
 
+    const currentSession = await getSession();
+    const targetUrl =
+      (!rawCallbackUrl || rawCallbackUrl === "/") &&
+      currentSession?.user?.role === "ADMIN"
+        ? "/admin"
+        : callbackUrl;
+
     setLoading(false);
-    router.push(callbackUrl);
-    router.refresh();
+    window.location.assign(targetUrl);
   }
 
   // ---------------------------------------------
@@ -317,7 +334,11 @@ function LoginForm() {
       const response = await fetch("/api/auth/otp/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim().toLowerCase(), resend: true }),
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          resend: true,
+          ...(otpPurpose === "SET_PASSWORD" ? { mode: "reset" } : {}),
+        }),
       });
 
       const result = await response.json().catch(() => ({}));
@@ -465,6 +486,60 @@ function LoginForm() {
     }
 
     await finishAuth();
+  }
+
+  // ---------------------------------------------
+  // Forgot password -> send Gmail OTP to reset
+  // ---------------------------------------------
+  async function handleForgotPassword() {
+    if (loading) return;
+
+    const cleanEmail = email.trim().toLowerCase();
+    setError("");
+    setInfoMessage("");
+    setLoading(true);
+
+    try {
+      const response = await fetch("/api/auth/otp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail, mode: "reset" }),
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (response.status === 429 && result.code === "COOLDOWN") {
+        setOtpPurpose("SET_PASSWORD");
+        setNeedsProfile(false);
+        setResendSeconds(Number(result.retryAfterSeconds) || 60);
+        setInfoMessage(
+          result.message || "Please wait before requesting a new OTP."
+        );
+        setOtp("");
+        setStep("otp");
+        return;
+      }
+
+      if (!response.ok || !result.success) {
+        setError(result.message || "Failed to send reset OTP.");
+        return;
+      }
+
+      setOtpPurpose("SET_PASSWORD");
+      setNeedsProfile(false);
+      setResendSeconds(Number(result.resendAfterSeconds) || 60);
+      setInfoMessage(
+        "We sent a 6-digit OTP to your Gmail to reset your password."
+      );
+      setOtp("");
+      setPassword("");
+      setConfirmPassword("");
+      setStep("otp");
+    } catch {
+      setError("Failed to send reset OTP. Please try again.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -728,18 +803,30 @@ function LoginForm() {
 
                 {/* STEP 2A: Password login */}
                 {step === "password" && (
-                  <Field
-                    id="password"
-                    label="Password"
-                    icon={Lock}
-                    type={showPassword ? "text" : "password"}
-                    placeholder="Enter your password"
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                    trailing={passwordToggle}
-                  />
+                  <div className="space-y-2.5">
+                    <Field
+                      id="password"
+                      label="Password"
+                      icon={Lock}
+                      type={showPassword ? "text" : "password"}
+                      placeholder="Enter your password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      trailing={passwordToggle}
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleForgotPassword}
+                        disabled={loading}
+                        className="text-xs font-semibold text-[#3D3FA1] hover:underline disabled:opacity-60"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {/* STEP 2B: OTP verification */}
