@@ -5,6 +5,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { motion, AnimatePresence } from "framer-motion";
 import { useSession, signOut } from "next-auth/react";
+import { LayoutDashboard } from "lucide-react";
 import { useCartCount } from "@/hooks/useCartCount";
 
 const navLinks = [
@@ -315,6 +316,18 @@ const mobileAccountRef = useRef<HTMLDivElement>(null);
                       </div>
                     </div>
 
+                    {/* ADMIN DASHBOARD */}
+                    {session.user?.role === "ADMIN" && (
+                      <Link
+                        href="/admin"
+                        onClick={() => setAccountOpen(false)}
+                        className="flex items-center gap-3 px-4 py-3 text-sm font-medium text-[#3D3FA1] hover:bg-[#3D3FA1]/5 transition-colors"
+                      >
+                        <LayoutDashboard className="h-4 w-4 shrink-0" />
+                        <span>Admin Dashboard</span>
+                      </Link>
+                    )}
+
                     {/* MY ACCOUNT */}
                     <Link
                       href="/account"
@@ -458,6 +471,21 @@ const mobileAccountRef = useRef<HTMLDivElement>(null);
                       </div>
                     </div>
 
+                    {/* ADMIN DASHBOARD */}
+                    {session.user?.role === "ADMIN" && (
+                      <Link
+                        href="/admin"
+                        onClick={() => {
+                          setAccountOpen(false);
+                          setMenuOpen(false);
+                        }}
+                        className="flex items-center gap-3 px-4 py-3 text-sm font-medium text-[#3D3FA1] hover:bg-[#3D3FA1]/5 transition-colors"
+                      >
+                        <LayoutDashboard className="h-4 w-4 shrink-0" />
+                        <span>Admin Dashboard</span>
+                      </Link>
+                    )}
+
                     {/* MY ACCOUNT */}
                     <Link
                       href="/account"
@@ -576,6 +604,17 @@ const mobileAccountRef = useRef<HTMLDivElement>(null);
                   className="text-ink/80 font-medium"
                 >
                   Login
+                </Link>
+              )}
+
+              {/* MOBILE ADMIN DASHBOARD */}
+              {session?.user?.role === "ADMIN" && (
+                <Link
+                  href="/admin"
+                  onClick={() => setMenuOpen(false)}
+                  className="text-[#3D3FA1] font-semibold"
+                >
+                  Admin Dashboard
                 </Link>
               )}
 
