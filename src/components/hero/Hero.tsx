@@ -218,6 +218,8 @@ export function BrandedProductsCards() {
   const reduce = useReducedMotion();
   const [allowedBrands, setAllowedBrands] = useState<string[]>([
     "PLAIN_POLY",
+    "MEESHO",
+    "VALMO",
   ]);
 
   useEffect(() => {
@@ -226,12 +228,15 @@ export function BrandedProductsCards() {
     fetch("/api/auth/brand-access", { cache: "no-store" })
       .then((res) => res.json())
       .then((result) => {
+        if (cancelled || !result?.success) return;
+
         if (
-          !cancelled &&
-          result?.success &&
+          result?.data?.isAuthenticated &&
           Array.isArray(result?.data?.allowedBrands)
         ) {
           setAllowedBrands(result.data.allowedBrands);
+        } else {
+          setAllowedBrands(["PLAIN_POLY", "MEESHO", "VALMO"]);
         }
       })
       .catch(() => {});
